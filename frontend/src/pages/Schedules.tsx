@@ -35,7 +35,7 @@ export function SchedulesPage() {
         <button className="btn sm" onClick={async () => { await run(() => api.cap("schedules.resolve_conflict", { conflict_id: c.id, action: "parallel" }), "Mantido; a fila ordena por prioridade"); reload(); }}>Rodar em paralelo e enfileirar</button></span></div>)}
     <Card title="Ocupação prevista · próximas 72 h">
       <div style={{ position: "relative", height: Math.max(60, (list.data?.filter(s => s.trigger_kind === "cron").length ?? 0) * 32 + 30) }}>
-        {[0, 12, 24, 36, 48, 60, 72].map(h => <div key={h} style={{ position: "absolute", left: `${(h / 72) * 100}%`, top: 0, bottom: 0, borderLeft: "1px dashed #E2E8F0", fontSize: 11, color: "var(--muted)", paddingLeft: 4 }}>
+        {[0, 12, 24, 36, 48, 60, 72].map(h => <div key={h} style={{ position: "absolute", left: `${(h / 72) * 100}%`, top: 0, bottom: 0, borderLeft: "1px dashed var(--line)", fontSize: 11, color: "var(--muted)", paddingLeft: 4 }}>
           {new Date(t0 + h * 3600e3).toLocaleString("pt-BR", { weekday: "short", hour: "2-digit" })}</div>)}
         {(list.data ?? []).filter(s => s.trigger_kind === "cron").map((s, row) => (tl.data ?? []).filter(o => o.schedule_id === s.id).map((o, i) => {
           const a = Math.max(0, (new Date(o.start).getTime() - t0) / span), w = Math.max(0.006, (new Date(o.end).getTime() - new Date(o.start).getTime()) / span);

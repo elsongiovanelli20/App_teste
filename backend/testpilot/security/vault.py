@@ -52,6 +52,12 @@ def load_or_create_master_key(path: Path) -> bytes:
         path.write_bytes(_dpapi(key, protect=True) if os.name == "nt" else key)
         if os.name != "nt":
             os.chmod(path, 0o600)
+        else:
+            # DPAPI de escopo da máquina: qualquer conta local que LEIA o arquivo consegue decifrá-lo.
+            # Por isso o arquivo fica restrito a Administradores e SYSTEM (SIDs, independe do idioma do Windows).
+            import subprocess
+            subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r", "*S-1-5-32-544:F", "*S-1-5-18:F"],
+                           capture_output=True, check=False)
         _master = key
     return _master
 

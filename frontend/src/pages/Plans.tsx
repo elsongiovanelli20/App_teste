@@ -158,7 +158,7 @@ export function CodePage({ versionId }: { versionId: number }) {
           <span className="mono">{f.path}</span>{f.case_code && <Chip>{f.case_code}</Chip>}</div>)}</div>
       </Card>
       <section className="card" style={{ flex: "3 1 520px", overflow: "hidden", background: "#0F172A" }}>
-        <div className="mono" style={{ padding: "10px 16px", color: "#94A3B8", borderBottom: "1px solid #1E293B" }}>{file?.path ?? "Selecione um arquivo"}</div>
+        <div className="mono" style={{ padding: "10px 16px", color: "var(--muted2)", borderBottom: "1px solid #1E293B" }}>{file?.path ?? "Selecione um arquivo"}</div>
         <pre className="mono" style={{ margin: 0, padding: 16, color: "#E2E8F0", overflowX: "auto", minHeight: 300 }}>{file?.content}</pre>
       </section>
       <Card title="Verificações" style={{ flex: "1 1 240px" }}>

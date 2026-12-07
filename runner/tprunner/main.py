@@ -24,7 +24,7 @@ from pathlib import Path
 
 import httpx
 
-VERSION = "1.0.0"
+VERSION = "1.2.0"
 
 
 def load_config() -> dict:
@@ -271,7 +271,13 @@ class Runner:
             r = self.http.get(f"/api/runner/artifact/{artifact_id}.zip")
             r.raise_for_status()
             d.mkdir(parents=True, exist_ok=True)
-            zipfile.ZipFile(io.BytesIO(r.content)).extractall(d)
+            root = d.resolve()
+            with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+                for member in z.namelist():      # nenhum arquivo do pacote pode cair fora da pasta do artefato
+                    target = (root / member).resolve()
+                    if target != root and root not in target.parents:
+                        raise RuntimeError(f"Pacote de artefato com caminho inválido: {member}")
+                z.extractall(d)
         return d
 
     def _run_script(self, job: dict) -> None:

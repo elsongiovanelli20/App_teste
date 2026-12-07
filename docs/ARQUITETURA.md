@@ -9,7 +9,7 @@
    │ Registro de capacidades (@capability) — 102 funções  │
    │   cada uma vira endpoint REST e ferramenta MCP        │
    │   invoke(): licença ativa → módulo → permissão →      │
-   │             escopo de projeto → auditoria             │
+   │     escopo de projeto (inclusive pelos IDs) → auditoria│
    │ Worker (fila no Postgres) · Agendador · Licença       │
    └─────────────────────────────────────────────────────┘
               │ asyncpg                     ▲ long-poll /api/runner/lease
@@ -76,3 +76,11 @@ O provedor é configurável por tarefa, com fallback:
 - OpenAI, Anthropic, Gemini e Azure OpenAI.
 
 Há também o provedor **heurístico** embutido, que funciona sem nenhuma IA e garante que o app rode totalmente offline. CPF, CNPJ, valores e e-mails são mascarados antes de ir para a nuvem (política configurável).
+
+## Segurança (1.2)
+
+- **Escopo por recurso:** antes de cada função, `invoke()` resolve o projeto dono de cada ID recebido (plano, versão, execução, caso, artefato, agenda, aprovação...) e recusa o que estiver fora do escopo do usuário. Vale para REST e MCP (`core/capability.py`).
+- **Runner:** só acessa casos, artefatos e mapeamentos de trabalhos que ele mesmo reservou e ainda está executando.
+- **Sessão:** JWT de 15 min + refresh rotativo; MFA TOTP com anti-replay e limite de tentativas; política de MFA obrigatório e de redes permitidas aplicadas pelo servidor.
+- **Conteúdo de terceiros** (relatórios e evidências HTML) é servido com CSP `sandbox`. A interface usa CSP restrita (`script-src 'self'`).
+- **Git:** URL e branch validados, `--` antes dos argumentos, transportes `ext`/`fd` desligados, hooks desativados.

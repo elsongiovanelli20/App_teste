@@ -1,8 +1,8 @@
-import { createContext, ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createContext, ReactNode, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import { api, ApiError } from "./api";
 
 // ---------- contexto global ----------
-export type Me = { email: string; display_name: string; permissions: string[]; mfa_enabled: boolean };
+export type Me = { email: string; display_name: string; permissions: string[]; mfa_enabled: boolean; mfa_enroll_required?: boolean; projects?: number[] | null };
 export type License = { status: string; reason: string; days_left: number; modules: string[]; customer?: string; valid_until?: string; installation_code: string };
 type Ctx = {
   me: Me; license: License; projectId: number | null; setProjectId: (id: number | null) => void;
@@ -91,7 +91,10 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
     {children}</div></div>;
 }
 
-export function Loading({ what = "Carregando" }: { what?: string }) { return <div className="empty">{what}…</div>; }
+export function Loading({ what = "Carregando", rows = 3 }: { what?: string; rows?: number }) {
+  return <div className="stack" style={{ padding: 16 }} role="status" aria-label={`${what}…`}>
+    {Array.from({ length: rows }, (_, i) => <span key={i} className="skel" style={{ width: `${92 - i * 17}%` }} />)}</div>;
+}
 export function ErrorBox({ e }: { e: ApiError | null }) { return e ? <div className="msg bad">{e.message}</div> : null; }
 
 export function ProjectSelect({ allowAll = false }: { allowAll?: boolean }) {
@@ -104,7 +107,82 @@ export function ProjectSelect({ allowAll = false }: { allowAll?: boolean }) {
 }
 
 export function Logo({ size = 30 }: { size?: number }) {
-  return <svg width={size} height={size} viewBox="0 0 28 28" aria-hidden="true"><rect x="1" y="1" width="26" height="26" rx="7" fill="#1D4ED8" /><path d="M8 14.5l4 4 8-9" stroke="#fff" strokeWidth="2.5" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>;
+  // "Q" estilizado: anel (ciclo de teste) com o traço de verificação saindo dele.
+  // id do degradê único por instância: com ids repetidos, a cópia escondida (barra do celular) apagaria o fundo das outras
+  const gid = "qg" + useId().replace(/[^a-zA-Z0-9]/g, "");
+  return <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true">
+    <defs><linearGradient id={gid} x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#6366F1" /><stop offset="1" stopColor="#06B6D4" /></linearGradient></defs>
+    <rect x="1" y="1" width="30" height="30" rx="9" fill={`url(#${gid})`} />
+    <circle cx="15" cy="15" r="7.2" stroke="#fff" strokeWidth="2.6" fill="none" />
+    <path d="M12 15.2l2.3 2.3 4.4-4.7" stroke="#fff" strokeWidth="2.3" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M20 20l4.2 4.2" stroke="#fff" strokeWidth="2.8" strokeLinecap="round" />
+  </svg>;
+}
+
+// ---------- ícones (traço 1.8, 24×24; desenhados para o app, sem dependências) ----------
+const P: Record<string, string> = {
+  home: "M3 10.5 12 3l9 7.5M5 9v11h5v-6h4v6h5V9",
+  folder: "M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2h8.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z",
+  git: "M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9",
+  map: "M9 4 3 6.5v13L9 17l6 2.5 6-2.5v-13L15 6.5 9 4zM9 4v13M15 6.5v13",
+  flow: "M4 5h6v4H4zM14 15h6v4h-6zM7 9v3a2 2 0 0 0 2 2h8v1",
+  plan: "M9 4h6v3H9zM7 5.5H5.5A1.5 1.5 0 0 0 4 7v12.5A1.5 1.5 0 0 0 5.5 21h13a1.5 1.5 0 0 0 1.5-1.5V7a1.5 1.5 0 0 0-1.5-1.5H17M8 12l2 2 4-4M8 17h8",
+  calendar: "M4 6.5A1.5 1.5 0 0 1 5.5 5h13A1.5 1.5 0 0 1 20 6.5v12a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5zM4 10h16M8 3v4M16 3v4",
+  play: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM10 8.5v7l6-3.5z",
+  pulse: "M3 12h4l3-7 4 14 3-7h4",
+  bot: "M12 4v3M5 9.5A2.5 2.5 0 0 1 7.5 7h9A2.5 2.5 0 0 1 19 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-9A2.5 2.5 0 0 1 5 16.5zM9.5 13h.01M14.5 13h.01M2 12v3M22 12v3",
+  chart: "M4 20V10M10 20V4M16 20v-7M22 20H2",
+  spark: "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z",
+  shield: "M12 3 4.5 6v5.5c0 4.5 3.2 8.2 7.5 9.5 4.3-1.3 7.5-5 7.5-9.5V6zM9 12l2 2 4-4",
+  download: "M12 4v11M7.5 10.5 12 15l4.5-4.5M5 20h14",
+  gear: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 13.5l1.6 1.2-2 3.4-1.9-.7a7.4 7.4 0 0 1-2.1 1.2L14.7 21h-4l-.3-2.4a7.4 7.4 0 0 1-2.1-1.2l-1.9.7-2-3.4 1.6-1.2a7.6 7.6 0 0 1 0-2.4L4.4 9.9l2-3.4 1.9.7a7.4 7.4 0 0 1 2.1-1.2L10.7 3h4l.3 2.4a7.4 7.4 0 0 1 2.1 1.2l1.9-.7 2 3.4-1.6 1.2a7.6 7.6 0 0 1 0 2.4z",
+  cpu: "M7 7h10v10H7zM10 10h4v4h-4zM9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4",
+  server: "M4 5h16v6H4zM4 13h16v6H4zM8 8h.01M8 16h.01",
+  lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3",
+  users: "M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21v-1a6 6 0 0 1 12 0v1M16 3.5a4 4 0 0 1 0 7M18 14a6 6 0 0 1 4 6v1",
+  key: "M15 9a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM13.8 11.8 21 19v2h-3v-2h-2v-2h-2l-2.2-2.2",
+  search: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4",
+  sun: "M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 1v2M12 21v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M1 12h2M21 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4",
+  moon: "M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z",
+  auto: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 3v18",
+  menu: "M4 6h16M4 12h16M4 18h16",
+  logout: "M15 4h3.5A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5H15M10 16l-4-4 4-4M6 12h10",
+  check: "M5 12.5 10 17 19 7",
+  user: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21v-1a8 8 0 0 1 16 0v1",
+};
+export type IconName = keyof typeof P;
+export function Icon({ name, size = 16, className }: { name: IconName; size?: number; className?: string }) {
+  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round"
+    strokeLinejoin="round" aria-hidden="true" className={className}><path d={P[name]} /></svg>;
+}
+
+// ---------- notificações ----------
+export type ToastT = { id: number; m: string; err?: boolean };
+export function Toasts({ items, dismiss }: { items: ToastT[]; dismiss: (id: number) => void }) {
+  return <div className="toasts" role="status" aria-live="polite">{items.map(t => <div key={t.id} className={`toast ${t.err ? "err" : ""}`}>
+    <span>{t.m}</span><button className="x" onClick={() => dismiss(t.id)} aria-label="Fechar aviso">×</button></div>)}</div>;
+}
+
+// ---------- senha ----------
+export function passwordScore(pw: string): number {
+  if (!pw) return 0;
+  let s = 0;
+  if (pw.length >= 12) s++;
+  if (pw.length >= 16) s++;
+  if (/[a-z]/.test(pw) && /[A-Z]/.test(pw)) s++;
+  if (/\d/.test(pw) && /[^\w\s]/.test(pw)) s++;
+  if (pw.length < 12) s = Math.min(s, 1);
+  return Math.max(1, Math.min(4, s));
+}
+export function PasswordInput({ value, onChange, autoComplete = "current-password", meter = false, label = "Senha", id }:
+  { value: string; onChange: (v: string) => void; autoComplete?: string; meter?: boolean; label?: string; id?: string }) {
+  const [show, setShow] = useState(false);
+  const sc = passwordScore(value);
+  return <label className="f">{label}
+    <span className="pwwrap"><input id={id} type={show ? "text" : "password"} autoComplete={autoComplete} value={value} onChange={e => onChange(e.target.value)} />
+      <button type="button" onClick={() => setShow(!show)} aria-pressed={show} aria-label={show ? "Ocultar senha" : "Mostrar senha"}>{show ? "Ocultar" : "Mostrar"}</button></span>
+    {meter && value && <span className={`meter s${sc}`} aria-label={`Força da senha: ${["", "fraca", "razoável", "boa", "forte"][sc]}`}><i /><i /><i /><i /></span>}
+  </label>;
 }
 
 // Botões de exportação reutilizáveis (usados na Observabilidade, Execuções, Relatórios)

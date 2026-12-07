@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, fmtDate, fmtDay } from "../api";
-import { Card, Chip, ExportButtons, Kpi, Modal, Page, Status, useAction, useApp, useCap } from "../ui";
+import { Card, Chip, ExportButtons, Kpi, Modal, Page, PasswordInput, Status, useAction, useApp, useCap } from "../ui";
 
 function JsonGroup({ title, k, value, onSave, fields }: { title: string; k: string; value: any; onSave: (k: string, v: any) => void; fields: [string, string, string][] }) {
   const [v, setV] = useState<any>(value ?? {});
@@ -121,12 +121,8 @@ export function UsersPage() {
   const roles = useCap<any[]>(can("users.manage") ? "roles.list" : null);
   const audit = useCap<any[]>(can("audit.read") ? "audit.list" : null, { limit: 60 });
   const pol = useCap(can("users.manage") ? "security.policies_get" : null);
-  const toks = useCap<any[]>("api_tokens.list");
   const [nu, setNu] = useState<any>(null);
   const [chain, setChain] = useState<any>(null);
-  const [newTok, setNewTok] = useState<string | null>(null);
-  const [mfa, setMfa] = useState<any>(null);
-  const [code, setCode] = useState("");
   const perms = Array.from(new Set((roles.data ?? []).flatMap(r => r.permissions))).sort();
   return <Page kicker="Administração" title="Usuários, perfis e auditoria" actions={<>{can("users.manage") && <button className="btn p" onClick={() => setNu({ email: "", display_name: "", roles: ["analyst"], password: "" })}>+ Novo usuário</button>}</>}>
     <div className="row">
@@ -137,32 +133,29 @@ export function UsersPage() {
             <td>{fmtDate(u.last_login_at)}</td><td className="inline">
               <select aria-label="Perfil" value={u.roles[0] ?? ""} onChange={async e => { await run(() => api.cap("users.set_roles", { user_id: u.id, roles: [e.target.value] }), "Perfil alterado"); users.reload(); }} style={{ width: 120 }}>
                 {(roles.data ?? []).map(r => <option key={r.code} value={r.code}>{r.name}</option>)}</select>
-              <button className="btn sm" onClick={async () => { await run(() => api.cap("users.set_status", { user_id: u.id, status: u.status === "active" ? "disabled" : "active" })); users.reload(); }}>{u.status === "active" ? "Desativar" : "Ativar"}</button></td></tr>)}</tbody></table></div>
+              <button className="btn sm" onClick={async () => { await run(() => api.cap("users.set_status", { user_id: u.id, status: u.status === "active" ? "disabled" : "active" })); users.reload(); }}>{u.status === "active" ? "Desativar" : "Ativar"}</button>
+              {u.mfa_enabled && u.email !== me.email && <button className="btn sm" title="Aparelho perdido: o usuário configura o MFA de novo no próximo login"
+                onClick={async () => { if (confirm(`Redefinir o MFA de ${u.display_name}? As sessões dele serão encerradas.`)) { await run(() => api.cap("users.reset_mfa", { user_id: u.id }), "MFA redefinido"); users.reload(); } }}>Redefinir MFA</button>}</td></tr>)}</tbody></table></div>
       </Card>}
       <div className="stack" style={{ flex: "2 1 340px" }}>
         <Card title="Minha conta">
           <div className="stack"><div>{me.display_name} · {me.email}</div>
-            {!me.mfa_enabled && !mfa && <button className="btn" onClick={async () => setMfa(await run(() => api.cap("auth.mfa_setup")))}>Ativar verificação em duas etapas</button>}
-            {mfa && <><div className="sub">Adicione no app autenticador (Microsoft/Google Authenticator, FreeOTP) a chave:</div><div className="mono">{mfa.secret}</div>
-              <div className="inline"><input value={code} onChange={e => setCode(e.target.value)} placeholder="código de 6 dígitos" style={{ width: 180 }} aria-label="Código" />
-                <button className="btn p" onClick={async () => { const r = await run(() => api.cap("auth.mfa_enable", { code }), "MFA ativado"); if (r) setMfa(null); }}>Confirmar</button></div></>}
-            {me.mfa_enabled && <Chip kind="ok">MFA ativo</Chip>}
-          </div>
-        </Card>
-        <Card title="Tokens de API (MCP e CI/CD)" actions={<button className="btn sm" onClick={async () => { const n = prompt("Nome do token (ex.: Claude Desktop, Jenkins)"); if (n) { const r = await run(() => api.cap("api_tokens.create", { name: n })); if (r) { setNewTok(r.token); toks.reload(); } } }}>+ Token</button>}>
-          <div className="stack">{(toks.data ?? []).map(t => <div key={t.id} className="inline" style={{ justifyContent: "space-between" }}><span>{t.name} <span className="mono sub">{t.prefix}…</span></span>
-            {t.revoked_at ? <Chip>revogado</Chip> : <button className="btn sm danger" onClick={async () => { await run(() => api.cap("api_tokens.revoke", { token_id: t.id }), "Revogado"); toks.reload(); }}>Revogar</button>}</div>)}
-            <div className="sub">Endpoint MCP: <span className="mono">{location.origin}/mcp/</span> com o header <span className="mono">Authorization: Bearer tpk_…</span></div></div>
+            <div className="inline">{me.mfa_enabled ? <Chip kind="ok">MFA ativo</Chip> : <Chip kind="warn">MFA desligado</Chip>}
+              <a className="btn sm" href="#/conta">Senha, MFA, sessões e tokens</a></div></div>
         </Card>
         {pol.data && <Card title="Políticas de segurança"><div className="stack" style={{ fontSize: 13 }}>
           {[["mfa_required", "MFA obrigatório"], ["session_idle_minutes", "Sessão expira sem uso (min)"], ["lockout_attempts", "Bloqueio após tentativas"], ["lockout_minutes", "Tempo de bloqueio (min)"], ["password_min_length", "Tamanho mínimo da senha"]].map(([k, l]) =>
             <div key={k} className="inline" style={{ justifyContent: "space-between" }}><span>{l}</span>{typeof pol.data[k] === "boolean"
               ? <input type="checkbox" checked={pol.data[k]} onChange={async e => { await run(() => api.cap("security.policies_set", { policies: { [k]: e.target.checked } }), "Política salva"); pol.reload(); }} />
-              : <input type="number" style={{ width: 80 }} defaultValue={pol.data[k]} onBlur={async e => { await run(() => api.cap("security.policies_set", { policies: { [k]: Number(e.target.value) } }), "Política salva"); pol.reload(); }} />}</div>)}</div></Card>}
+              : <input type="number" style={{ width: 80 }} defaultValue={pol.data[k]} onBlur={async e => { await run(() => api.cap("security.policies_set", { policies: { [k]: Number(e.target.value) } }), "Política salva"); pol.reload(); }} />}</div>)}
+          <label className="f">Redes permitidas (CIDR, uma por linha; vazio = qualquer rede)
+            <textarea rows={3} className="mono" placeholder={"10.0.0.0/8\n192.168.10.0/24"} defaultValue={(pol.data.allowed_cidrs ?? []).join("\n")}
+              onBlur={async e => { const v = e.target.value.split(/[\s,;]+/).filter(Boolean); await run(() => api.cap("security.policies_set", { policies: { allowed_cidrs: v } }), "Política salva"); pol.reload(); }} /></label>
+          <span className="sub" style={{ margin: 0 }}>O próprio servidor (localhost) sempre tem acesso, para não trancar o administrador do lado de fora.</span></div></Card>}
       </div>
     </div>
     {can("users.manage") && roles.data && <Card title="Permissões por perfil"><div className="scroll"><table><thead><tr><th>Permissão</th>{roles.data.map(r => <th key={r.code}>{r.name}</th>)}</tr></thead><tbody>
-      {perms.map(p => <tr key={p}><td className="mono">{p}</td>{roles.data!.map(r => <td key={r.code} style={{ textAlign: "center", color: r.permissions.includes(p) ? "var(--ok)" : "#94A3B8", fontWeight: 700 }}>{r.permissions.includes(p) ? "✓" : "—"}</td>)}</tr>)}</tbody></table></div></Card>}
+      {perms.map(p => <tr key={p}><td className="mono">{p}</td>{roles.data!.map(r => <td key={r.code} style={{ textAlign: "center", color: r.permissions.includes(p) ? "var(--ok)" : "var(--muted2)", fontWeight: 700 }}>{r.permissions.includes(p) ? "✓" : "—"}</td>)}</tr>)}</tbody></table></div></Card>}
     {can("audit.read") && <Card title="Trilha de auditoria" actions={<span className="inline"><ExportButtons kind="audit" compact />{chain && <Chip kind={chain.ok ? "ok" : "bad"}>{chain.ok ? `íntegra · ${chain.checked} registros` : `quebrada: ${chain.reason}`}</Chip>}
       <button className="btn sm" disabled={busy} onClick={async () => setChain(await run(() => api.cap("audit.verify_chain")))}>Verificar integridade</button></span>}>
       <div className="scroll"><table><thead><tr><th>Quando</th><th>Quem</th><th>Ação</th><th>Detalhe</th><th>IP</th></tr></thead><tbody>
@@ -172,9 +165,8 @@ export function UsersPage() {
       <label className="f">Nome<input value={nu.display_name} onChange={e => setNu({ ...nu, display_name: e.target.value })} /></label>
       <label className="f">E-mail<input type="email" value={nu.email} onChange={e => setNu({ ...nu, email: e.target.value })} /></label>
       <label className="f">Perfil<select value={nu.roles[0]} onChange={e => setNu({ ...nu, roles: [e.target.value] })}>{(roles.data ?? []).map(r => <option key={r.code} value={r.code}>{r.name}</option>)}</select></label>
-      <label className="f">Senha inicial<input type="password" value={nu.password} onChange={e => setNu({ ...nu, password: e.target.value })} /></label>
+      <PasswordInput label="Senha inicial" value={nu.password} onChange={v => setNu({ ...nu, password: v })} autoComplete="new-password" meter />
       <button className="btn p" disabled={busy} onClick={async () => { const r = await run(() => api.cap("users.create", nu), "Usuário criado"); if (r) { setNu(null); users.reload(); } }}>Criar</button></Modal>}
-    {newTok && <Modal title="Token criado" onClose={() => setNewTok(null)}><p>Copie agora; ele não será exibido de novo.</p><div className="term">{newTok}</div></Modal>}
   </Page>;
 }
 
@@ -225,7 +217,7 @@ export function ObservabilityPage() {
   const days = Math.max(1, Math.ceil(hours / 24));
   const ef = { last_days: days };
   const max = Math.max(1, ...(sd?.hourly ?? []).map((x: any) => x.passed + x.failed));
-  const tile = (ok: boolean, title: string, detail: string) => <div className="card pad stack" style={ok ? undefined : { borderColor: "#FCD34D", background: "#FFFBEB" }}>
+  const tile = (ok: boolean, title: string, detail: string) => <div className="card pad stack" style={ok ? undefined : { borderColor: "var(--warn-line)", background: "var(--warn-bg)" }}>
     <Status s={ok ? "ok" : "open"} label={ok ? "✓ Operando" : "! Atenção"} /><b>{title}</b><span className="sub" style={{ margin: 0 }}>{detail}</span></div>;
   return <Page kicker="Administração" title="Observabilidade" sub="Saúde da plataforma, execuções, uso de IA, alertas e logs."
     actions={<div className="inline">{[1, 24, 168, 720].map(x => <button key={x} className={`btn sm ${hours === x ? "p" : ""}`} onClick={() => setHours(x)}>{x === 1 ? "1 h" : x === 24 ? "24 h" : x === 168 ? "7 dias" : "30 dias"}</button>)}

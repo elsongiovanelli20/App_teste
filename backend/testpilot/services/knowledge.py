@@ -118,8 +118,20 @@ async def knowledge_search(ctx: Ctx, project_id: int, query: str, limit: int = 1
 async def git_connect(ctx: Ctx, project_id: int, url: str, branch: str = "develop", auth_ref: str | None = None,
                       include_paths: list[str] | None = None) -> dict:
     """Conecta um repositório Git (somente leitura) e agenda a análise do código-fonte."""
+    from testpilot.services.repo_analysis import validate_branch, validate_repo_url
+    url, branch = validate_repo_url(url), validate_branch(branch)
     async with transaction() as conn:
-        sid = await conn.fetchval("SELECT id FROM sec.secrets WHERE ref=$1", auth_ref) if auth_ref else None
+        sid = None
+        if auth_ref:
+            sec = await conn.fetchrow("SELECT id, kind FROM sec.secrets WHERE ref=$1", auth_ref)
+            if not sec:
+                raise AppError("secret_not_found", "Referência do cofre não encontrada")
+            # só credenciais marcadas como Git: impede mandar a chave da IA (ou outra) para um servidor qualquer
+            if sec["kind"] != "git" and not ctx.principal.can("settings.manage"):
+                raise AppError("secret_kind", "Use um segredo do tipo 'git' (cadastrado no cofre por um administrador)", status=403)
+            if not url.startswith("https://"):
+                raise AppError("secret_needs_https", "Credencial só é enviada por HTTPS")
+            sid = sec["id"]
         rid = await conn.fetchval(
             """INSERT INTO kb.git_repos (project_id, url, branch, auth_secret_id, include_paths) VALUES ($1,$2,$3,$4,$5)
                ON CONFLICT (project_id, url) DO UPDATE SET branch=EXCLUDED.branch, auth_secret_id=EXCLUDED.auth_secret_id

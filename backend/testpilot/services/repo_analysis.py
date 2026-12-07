@@ -26,6 +26,32 @@ PATTERNS = {
 CODE_EXT = {".ts", ".tsx", ".js", ".jsx", ".py", ".cs", ".java", ".vue", ".html"}
 
 
+_BRANCH_RX = re.compile(r"^(?!-)(?!.*\.\.)[\w./+-]{1,200}$")
+
+
+def validate_repo_url(url: str) -> str:
+    """Aceita https://, ssh://, git@host:org/repo e caminho local. Nunca algo que o git leia como opção (-...)
+    nem transportes que executam comandos (ext::, fd::)."""
+    url = (url or "").strip()
+    from testpilot.core.errors import AppError
+    if not url or url.startswith("-") or any(c in url for c in ("\r", "\n", "\x00")) or len(url) > 500:
+        raise AppError("bad_repo_url", "URL do repositório inválida")
+    low = url.lower()
+    if "::" in low.split("/")[0] or low.startswith(("ext:", "fd:")):
+        raise AppError("bad_repo_url", "Transporte do Git não permitido")
+    if low.startswith(("http://",)):
+        raise AppError("insecure_repo_url", "Use HTTPS (http:// envia o código e a credencial sem criptografia)")
+    return url
+
+
+def validate_branch(branch: str) -> str:
+    from testpilot.core.errors import AppError
+    branch = (branch or "").strip()
+    if not _BRANCH_RX.match(branch):
+        raise AppError("bad_branch", "Nome de branch inválido")
+    return branch
+
+
 def _git(args: list[str], cwd: Path | None = None, env: dict | None = None) -> str:
     return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, check=True, timeout=600).stdout
 
@@ -69,7 +95,11 @@ async def analyze_repo(repo_id: int) -> dict:
     url = r["url"]
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
     # o serviço roda como SYSTEM: repositórios locais de outro usuário precisam ser marcados como seguros
-    cfg = [("safe.directory", "*")]
+    url = validate_repo_url(url)
+    branch = validate_branch(r["branch"])
+    # transportes que executam comandos ficam desligados; hooks do repositório clonado nunca rodam
+    cfg = [("safe.directory", "*"), ("protocol.ext.allow", "never"), ("protocol.fd.allow", "never"),
+           ("core.hooksPath", os.devnull), ("http.followRedirects", "false")]
     if token and url.startswith("https://"):
         cfg.append(("http.extraHeader", f"Authorization: Bearer {token}"))
     env["GIT_CONFIG_COUNT"] = str(len(cfg))
@@ -79,11 +109,11 @@ async def analyze_repo(repo_id: int) -> dict:
 
     def sync():
         if (dest / ".git").exists():
-            _git(["fetch", "--depth", "200", "origin", r["branch"]], dest, env)
+            _git(["fetch", "--depth", "200", "origin", "--", branch], dest, env)
             _git(["checkout", "-q", "FETCH_HEAD"], dest, env)
         else:
             dest.parent.mkdir(parents=True, exist_ok=True)
-            _git(["clone", "-q", "--depth", "200", "--branch", r["branch"], url, str(dest)], None, env)
+            _git(["clone", "-q", "--depth", "200", "--branch", branch, "--", url, str(dest)], None, env)
         head = _git(["rev-parse", "HEAD"], dest).strip()
         log = _git(["log", "-n", "100", "--name-only", "--format=@@%H|%an|%aI|%s"], dest)
         entities, stack = scan(dest, r["include_paths"], r["exclude_paths"])

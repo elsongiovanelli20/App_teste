@@ -48,7 +48,7 @@ export function Sources() {
       <div className="row">
         <div className="stack" style={{ flex: "2 1 560px" }}>
           <Card title="Adicionar fontes">
-            <label style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6, padding: 24, border: "2px dashed #93C5FD", borderRadius: 12, background: "#F8FBFF", textAlign: "center", cursor: "pointer" }}
+            <label style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6, padding: 24, border: "2px dashed var(--accent)", borderRadius: 12, background: "var(--info-bg)", textAlign: "center", cursor: "pointer" }}
               onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); upload(e.dataTransfer.files); }}>
               <b style={{ fontSize: 15 }}>Arraste arquivos ou clique para selecionar</b>
               <span className="sub">A IA identifica o tipo e extrai requisitos, regras, critérios de aceite e telas.</span>

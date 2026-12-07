@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -28,14 +29,36 @@ def verify_password(pw_hash: str | None, pw: str) -> bool:
         return False
 
 
-def password_problems(pw: str, min_len: int = 12) -> list[str]:
+_DUMMY_HASH = _ph.hash(secrets.token_urlsafe(16))
+
+
+def burn_password_check(pw: str) -> None:
+    """Gasta o mesmo tempo de uma verificação real quando o usuário não existe (evita descobrir e-mails pelo tempo)."""
+    verify_password(_DUMMY_HASH, pw)
+
+
+# senhas óbvias recusadas mesmo cumprindo tamanho/letras/números
+_COMMON = {"password123", "senha123456", "123456789abc", "qwerty123456", "admin1234567", "orqionqortex1", "testpilot123",
+           "abcdef123456", "mudar123456", "trocar123456", "senha1234567", "password1234"}
+
+
+def password_problems(pw: str, min_len: int = 12, *, email: str | None = None, name: str | None = None) -> list[str]:
     p = []
     if len(pw) < min_len:
         p.append(f"mínimo de {min_len} caracteres")
+    if len(pw) > 256:
+        p.append("no máximo 256 caracteres")
     if not any(c.isdigit() for c in pw):
         p.append("ao menos um número")
     if not any(c.isalpha() for c in pw):
         p.append("ao menos uma letra")
+    low = pw.lower()
+    if low in _COMMON or len(set(low)) < 5:
+        p.append("não pode ser uma senha comum ou repetitiva")
+    for part in ((email or "").split("@")[0], *(name or "").split()):
+        if len(part) >= 4 and part.lower() in low:
+            p.append("não pode conter seu nome ou e-mail")
+            break
     return p
 
 
@@ -47,8 +70,23 @@ def totp_uri(secret: str, email: str) -> str:
     return pyotp.TOTP(secret).provisioning_uri(name=email, issuer_name="Orqion Qortex")
 
 
+def totp_step(secret: str, code: str, *, now: float | None = None) -> int | None:
+    """Janela de 30 s em que o código vale (aceita ±1 janela de desvio de relógio) ou None se inválido.
+    Guardar o último passo aceito impede reusar o mesmo código (replay)."""
+    code = "".join(ch for ch in (code or "") if ch.isdigit())
+    if len(code) != 6:
+        return None
+    t = pyotp.TOTP(secret)
+    ts = now if now is not None else time.time()
+    step = int(ts // t.interval)
+    for off in (0, -1, 1):
+        if hmac.compare_digest(t.at((step + off) * t.interval), code):
+            return step + off
+    return None
+
+
 def verify_totp(secret: str, code: str) -> bool:
-    return pyotp.TOTP(secret).verify(code.strip(), valid_window=1)
+    return totp_step(secret, code) is not None
 
 
 def sha256(data: str | bytes) -> bytes:

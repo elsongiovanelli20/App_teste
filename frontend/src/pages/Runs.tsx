@@ -95,8 +95,8 @@ export function LivePage() {
     <section><div className="inline" style={{ justifyContent: "space-between", marginBottom: 10 }}><h2>Máquinas de execução</h2><ExportButtons kind="machine_metrics" filters={{ last_days: 1 }} /></div>
       <div className="grid g4">{(d?.machines ?? []).map((m: any) => {
         const hot = (m.cpu ?? 0) >= 85;
-        const bar = (v: number | null) => <div className="trk"><i style={{ width: `${v ?? 0}%`, background: (v ?? 0) >= 85 ? "#B45309" : "#257de0" }} /></div>;
-        return <div key={m.id} className="card pad stack" style={hot ? { borderColor: "#FCD34D", background: "#FFFBEB" } : undefined}>
+        const bar = (v: number | null) => <div className="trk"><i style={{ width: `${v ?? 0}%`, background: (v ?? 0) >= 85 ? "var(--warn)" : "#257de0" }} /></div>;
+        return <div key={m.id} className="card pad stack" style={hot ? { borderColor: "var(--warn-line)", background: "var(--warn-bg)" } : undefined}>
           <div className="inline" style={{ justifyContent: "space-between" }}><div><b className="mono">{m.code}</b><div className="sub" style={{ margin: 0 }}>{m.os ?? m.hostname}</div></div>
             <Status s={hot ? "open" : m.status} label={hot ? "! Sobrecarga" : undefined} /></div>
           <div className="sub" style={{ margin: 0 }}>{m.cpu_cores ?? "?"} vCPU · {m.ram_gb ?? "?"} GB · {m.gpu ?? "sem GPU"} · {m.max_slots} vagas</div>
@@ -118,7 +118,7 @@ export function AgentsPage() {
   const [det, setDet] = useState<any>(null);
   return <Page kicker="Execução dinâmica" title="Agentes de IA e intervenções" sub="O agente decide os passos na hora, com limites de tempo e de ações, e pede aprovação humana para ações sensíveis (enviar, excluir, pagar).">
     <Card title={`Aprovações pendentes (${pend.data?.length ?? 0})`} className={pend.data?.length ? "ai" : ""}>
-      {(pend.data ?? []).map(a => <div key={a.id} className="inline" style={{ justifyContent: "space-between", padding: "8px 0", borderBottom: "1px solid #F1F5F9" }}>
+      {(pend.data ?? []).map(a => <div key={a.id} className="inline" style={{ justifyContent: "space-between", padding: "8px 0", borderBottom: "1px solid var(--nt-bg)" }}>
         <div>{a.kind === "human_challenge" && <Chip kind="warn">Pessoa no circuito · desafio anti-robô</Chip>} <b>{a.reason}</b>
           <div className="sub" style={{ margin: 0 }}>{a.session_code ?? a.case_code} · {a.machine} · {fmtDate(a.requested_at)}{a.kind === "human_challenge" ? (a.action?.headless ? " · ATENÇÃO: runner em modo sem tela (headless); rode com TP_HEADLESS=0 para resolver na tela" : " · resolva na tela da máquina e clique em Resolvido") : ` · ${JSON.stringify(a.action)}`}</div></div>
         <div className="inline"><button className="btn p sm" onClick={async () => { await run(() => api.cap("agents.approve", { approval_id: a.id, decision: "allow" }), "Liberado"); pend.reload(); }}>{a.kind === "human_challenge" ? "Resolvido" : "Permitir"}</button>

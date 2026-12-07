@@ -1,19 +1,27 @@
-# Orqion Qortex 1.1: instalação e primeira licença
+# Orqion Qortex 1.2: instalação e primeira licença
 
 Dois instaladores:
 
 | Arquivo | Para quem | O que instala |
 |---|---|---|
-| `OrqionQortex-Setup-1.1.0.exe` | cliente (e você, para testar) | servidor (API + MCP + interface web + worker + agendador), PostgreSQL, runner opcional |
-| `OrqionQortex-GeradorLicencas-Setup-1.1.0.exe` | **só você** (fornecedor) | gerador de chaves de liberação (interface gráfica e linha de comando) |
+| `OrqionQortex-Setup-1.2.0.exe` | cliente (e você, para testar) | servidor (API + MCP + interface web + worker + agendador), PostgreSQL, runner opcional |
+| `OrqionQortex-GeradorLicencas-Setup-1.2.0.exe` | **só você** (fornecedor) | gerador de chaves de liberação (interface gráfica e linha de comando) |
 
 Requisitos: Windows 10/11 ou Windows Server 2016+ (64 bits), PowerShell 5.1 (já vem no Windows), 4 GB de RAM livres e 3 GB de disco. Internet só é necessária se o Python 3.12 ou o PostgreSQL ainda não estiverem instalados. Para máquinas sem internet, coloque `python-3.12.10-amd64.exe` e o instalador do PostgreSQL (EDB) na pasta `prereq` antes de rodar.
 
 > Os instaladores não são assinados digitalmente. O SmartScreen do Windows vai avisar: clique em **Mais informações → Executar assim mesmo**. Para distribuir aos clientes, assine com um certificado de assinatura de código (`signtool sign /fd sha256 ...`).
 
+## Atualizando da 1.1 para a 1.2
+
+Rode o novo Setup com a opção **Servidor** marcada. A migração de banco é aplicada sozinha. Antes, leia **docs/NOVIDADES-1.2.md**. Quatro comportamentos mudaram por segurança:
+- webhooks precisam de segredo configurado;
+- a configuração inicial só é feita no próprio servidor (localhost);
+- a política "MFA obrigatório" passa a valer: cada usuário configura o app autenticador no próximo login;
+- usuários restritos a projetos não acessam mais recursos de outros projetos.
+
 ## Atualizando a partir do TestPilot AI 1.0
 
-Rode o `OrqionQortex-Setup-1.1.0.exe` com a opção **Servidor** marcada. Ele detecta a versão 1.0 e faz assim:
+Rode o `OrqionQortex-Setup-1.2.0.exe` com a opção **Servidor** marcada. Ele detecta a versão 1.0 e faz assim:
 - para e remove as tarefas antigas (*TestPilot AI Servidor/Runner*);
 - instala o programa em `C:\Program Files\Orqion Qortex`;
 - **mantém** banco, licença, cofre, usuários, projetos e o diretório raiz. A configuração continua em `C:\ProgramData\TestPilot`;
@@ -24,14 +32,14 @@ O gerador de licenças continua usando as mesmas chaves (`%APPDATA%\TestPilotLic
 
 ## Passo 1: instalar o gerador e criar suas chaves de emissor
 
-1. Rode `OrqionQortex-GeradorLicencas-Setup-1.1.0.exe`.
+1. Rode `OrqionQortex-GeradorLicencas-Setup-1.2.0.exe`.
 2. O Gerador abre sozinho. Na primeira vez ele pede uma **senha do emissor** (mínimo 10 caracteres) e cria o par de chaves Ed25519.
 3. **Faça backup** da pasta `%APPDATA%\TestPilotLicenseGenerator`. Ela guarda a chave privada (cifrada com a sua senha) e o registro das licenças emitidas. Sem ela você não consegue renovar licenças dos clientes já instalados.
 4. Na aba **Chave pública**, copie a chave. Ela vai embutida em cada servidor e só serve para *conferir* licenças, nunca para criá-las.
 
 ## Passo 2: instalar o servidor
 
-1. Rode `OrqionQortex-Setup-1.1.0.exe` como administrador e deixe marcado **Servidor**.
+1. Rode `OrqionQortex-Setup-1.2.0.exe` como administrador e deixe marcado **Servidor**.
 2. Uma janela do PowerShell mostra as 8 etapas: Python, pacotes (offline), PostgreSQL (16, ou 15 no Windows Server 2016), banco, chave pública, configuração, migrações e inicialização automática.
    - Se o Gerador estiver na mesma máquina, a chave pública é lida automaticamente. Se não, cole a chave quando for pedida.
 3. No fim, a janela mostra o **código desta instalação** (`TPA-XXXX-XXXX-XXXX-XXXX`) e o navegador abre em `http://localhost:8470`.
@@ -69,7 +77,7 @@ Módulos: `core` (sempre incluído), `scripts`, `agents`, `code_analysis`, `visu
 
 ## Passo 4: ativar e criar o administrador
 
-1. Em `http://localhost:8470`, cole a chave (ou arraste o `.lic`) e clique em **Ativar**.
+1. **No próprio servidor**, em `http://localhost:8470`, cole a chave (ou arraste o `.lic`) e clique em **Ativar**.
 2. Crie o primeiro administrador. O MFA (TOTP: Google Authenticator, Microsoft Authenticator etc.) pode ser exigido na política de segurança.
 3. Em **Licença** você vê validade, módulos e limites. Quando a licença vence, **todo o app trava** (as APIs, o MCP e os runners respondem 423). Só a tela de licença continua acessível ao administrador. Uma chave nova (de sequência maior) libera na hora.
 

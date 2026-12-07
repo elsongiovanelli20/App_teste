@@ -24,9 +24,21 @@ from testpilot.core.errors import AppError, Forbidden, Unauthorized
 from testpilot.db.pool import close_pool, connection, init_pool
 from testpilot.licensing.manager import license_manager
 from testpilot.security.auth import Principal
+from testpilot.security.ratelimit import hook_limiter, login_limiter, mfa_limiter, setup_limiter
 from testpilot.services import identity
 
 log = logging.getLogger("testpilot")
+VERSION = "1.2.0"
+MAX_UPLOAD_BYTES = 200 * 1024 * 1024          # fontes (documentos, vídeos curtos)
+MAX_EVIDENCE_BYTES = 300 * 1024 * 1024        # evidências do runner (vídeo/trace)
+EVIDENCE_KINDS = {"screenshot", "video", "log", "har", "trace", "dom", "json", "other"}
+
+# CSP da interface: só scripts do próprio servidor; estilos inline do React; imagens de evidência via blob/data.
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+       "media-src 'self' blob:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'none'; "
+       "form-action 'self'; frame-ancestors 'none'")
+# HTML gerado a partir de dados de teste (relatórios, evidências): isolado em origem opaca, sem scripts
+SANDBOX_CSP = "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'"
 
 
 def jsonable(v: Any) -> Any:
@@ -62,9 +74,76 @@ async def principal_from_header(authorization: str | None, ip: str | None) -> Pr
 
 async def current_principal(request: Request, authorization: str | None = Header(default=None)) -> Principal:
     p = await principal_from_header(authorization, client_ip(request))
-    if "auth.mfa_pending" in p.permissions and not request.url.path.startswith("/api/auth/"):
+    path = request.url.path
+    if "auth.mfa_pending" in p.permissions and not path.startswith("/api/auth/"):
         raise Unauthorized("mfa_required", "Confirme o código de verificação em duas etapas")
+    if "auth.mfa_enroll" in p.permissions and not (
+            path.startswith("/api/auth/") or path.removeprefix("/api/cap/") in identity.MFA_ENROLL_ALLOWED):
+        raise Unauthorized("mfa_setup_required", "A política de segurança exige configurar a verificação em duas etapas")
     return p
+
+
+def _is_loopback(ip: str | None) -> bool:
+    import ipaddress
+    try:
+        return bool(ip) and ipaddress.ip_address(ip).is_loopback
+    except ValueError:
+        return False
+
+
+def require_setup_origin(request: Request) -> None:
+    """A configuração inicial (licença e 1º administrador) só pode ser feita no próprio servidor, ou com o
+    TP_SETUP_TOKEN mostrado pelo instalador. Evita que alguém na rede "ganhe a corrida" e vire administrador."""
+    import os
+    ip = client_ip(request)
+    setup_limiter.hit(ip or "?")
+    if _is_loopback(ip):
+        return
+    expected = os.environ.get("TP_SETUP_TOKEN", "")
+    given = request.headers.get("x-setup-token", "")
+    if expected and hmac.compare_digest(expected, given):
+        return
+    raise Forbidden("setup_local_only", "A configuração inicial só pode ser feita no próprio servidor (http://localhost:8470)")
+
+
+def _body_dict(body: Any) -> dict:
+    if not isinstance(body, dict):
+        raise AppError("bad_body", "Envie um objeto JSON", status=422)
+    return body
+
+
+def _need(body: dict, *keys: str) -> list[Any]:
+    missing = [k for k in keys if not isinstance(body.get(k), str) or not body.get(k)]
+    if missing:
+        raise AppError("missing_fields", f"Campos obrigatórios: {', '.join(missing)}", status=422)
+    return [body[k] for k in keys]
+
+
+async def _read_limited(file: UploadFile, limit: int) -> bytes:
+    data = await file.read(limit + 1)
+    if len(data) > limit:
+        raise AppError("file_too_large", f"Arquivo maior que {limit // (1024 * 1024)} MB", status=413)
+    return data
+
+
+async def _scope_allows_path(p: Principal, root: Path, f: Path) -> bool:
+    """Arquivos ficam em <raiz>/<CHAVE-DO-PROJETO>/...: usuário com escopo só abre os dos seus projetos."""
+    if p.project_scope is None:
+        return True
+    rel = f.relative_to(root).parts
+    if not rel:
+        return False
+    async with connection() as conn:
+        pid = await conn.fetchval("SELECT id FROM core.projects WHERE upper(key)=upper($1)", rel[0])
+    return pid is not None and pid in p.project_scope
+
+
+async def _runner_owns(m: dict, key: str, value: Any) -> bool:
+    """O runner só mexe em casos/artefatos/mapeamentos de trabalhos que ELE reservou e ainda executa."""
+    async with connection() as conn:
+        return bool(await conn.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM run.jobs WHERE leased_by=$1 AND status='leased' AND payload->>$2 = $3)",
+            m["code"], key, str(value)))
 
 
 def create_app(*, start_background: bool = True) -> FastAPI:
@@ -90,7 +169,10 @@ def create_app(*, start_background: bool = True) -> FastAPI:
             t.cancel()
         await close_pool()
 
-    app = FastAPI(title="Orqion Qortex", version="1.0.0", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
+    # documentação interativa da API só em modo desenvolvimento (em produção use /api/cap e o MCP)
+    docs = {"docs_url": "/api/docs", "openapi_url": "/api/openapi.json"} if s.dev_mode else \
+        {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    app = FastAPI(title="Orqion Qortex", version=VERSION, lifespan=lifespan, **docs)
 
     @app.exception_handler(AppError)
     async def app_error(_: Request, e: AppError):
@@ -100,18 +182,35 @@ def create_app(*, start_background: bool = True) -> FastAPI:
     async def security_headers(request: Request, call_next):
         await license_manager.maybe_refresh(s.license_check_seconds)
         resp = await call_next(request)
-        resp.headers["X-Content-Type-Options"] = "nosniff"
-        resp.headers["X-Frame-Options"] = "DENY"
-        resp.headers["Referrer-Policy"] = "no-referrer"
-        resp.headers["X-License-Status"] = license_manager.status
+        h = resp.headers
+        h["X-Content-Type-Options"] = "nosniff"
+        h["X-Frame-Options"] = "DENY"
+        h["Referrer-Policy"] = "no-referrer"
+        h["Cross-Origin-Opener-Policy"] = "same-origin"
+        h["Cross-Origin-Resource-Policy"] = "same-origin"
+        h["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+        h.setdefault("Content-Security-Policy", CSP)
+        if request.url.scheme == "https":
+            h["Strict-Transport-Security"] = "max-age=31536000"
+        if request.url.path.startswith("/api/"):
+            h.setdefault("Cache-Control", "no-store")
+        h["X-License-Status"] = license_manager.status
         return resp
+
+    @app.exception_handler(json.JSONDecodeError)
+    async def bad_json(_: Request, e: json.JSONDecodeError):
+        return JSONResponse({"error": "bad_json", "message": "JSON inválido"}, status_code=422)
+
+    @app.exception_handler(KeyError)
+    async def missing_key(_: Request, e: KeyError):
+        return JSONResponse({"error": "missing_fields", "message": f"Campo obrigatório ausente: {e.args[0]}"}, status_code=422)
 
     # ---------- públicos ----------
     @app.get("/api/health")
     async def health():
         async with connection() as conn:
             await conn.fetchval("SELECT 1")
-        return {"ok": True, "license": license_manager.status, "version": "1.0.0"}
+        return {"ok": True, "license": license_manager.status, "version": VERSION}
 
     @app.get("/api/public/bootstrap")
     async def bootstrap():
@@ -121,31 +220,41 @@ def create_app(*, start_background: bool = True) -> FastAPI:
                          ("status", "reason", "installation_code", "customer", "valid_until", "days_left", "modules")}})
 
     @app.post("/api/setup/admin")
-    async def setup_admin(body: dict):
-        uid = await identity.bootstrap_admin(body["email"], body["password"], body.get("name", "Administrador"))
+    async def setup_admin(body: dict, request: Request):
+        require_setup_origin(request)
+        email, password = _need(_body_dict(body), "email", "password")
+        uid = await identity.bootstrap_admin(email, password, body.get("name") or "Administrador")
         return {"user_id": uid}
 
     @app.post("/api/setup/license")
-    async def setup_license(body: dict):
+    async def setup_license(body: dict, request: Request):
         """Ativação inicial (antes de existir usuário) — depois disso só administradores instalam chaves."""
         if not await identity.needs_setup() and license_manager.status == "active":
             raise Forbidden("use_admin", "Use a tela de licença com um administrador")
         if not await identity.needs_setup():
             raise Forbidden("use_admin", "Entre como administrador para inserir a nova chave")
-        return jsonable(await license_manager.install(body["token"], None))
+        require_setup_origin(request)
+        (token,) = _need(_body_dict(body), "token")
+        return jsonable(await license_manager.install(token, None))
 
     # ---------- autenticação ----------
     @app.post("/api/auth/login")
     async def login(body: dict, request: Request):
-        return await identity.login(body["email"], body["password"], client_ip(request), request.headers.get("user-agent"))
+        login_limiter.hit(client_ip(request) or "?")
+        email, password = _need(_body_dict(body), "email", "password")
+        return await identity.login(email[:254], password[:1024], client_ip(request), (request.headers.get("user-agent") or "")[:400])
 
     @app.post("/api/auth/mfa")
     async def mfa(body: dict, p: Principal = Depends(current_principal)):
-        return await identity.verify_mfa(p, body["code"])
+        mfa_limiter.hit(p.session_id or "?")
+        (code,) = _need(_body_dict(body), "code")
+        return await identity.verify_mfa(p, code)
 
     @app.post("/api/auth/refresh")
-    async def refresh(body: dict):
-        return await identity.refresh_session(body["refresh_token"])
+    async def refresh(body: dict, request: Request):
+        login_limiter.hit("refresh:" + (client_ip(request) or "?"))
+        (token,) = _need(_body_dict(body), "refresh_token")
+        return await identity.refresh_session(token)
 
     @app.post("/api/auth/logout")
     async def logout(p: Principal = Depends(current_principal)):
@@ -163,7 +272,9 @@ def create_app(*, start_background: bool = True) -> FastAPI:
 
     @app.post("/api/cap/{name}")
     async def call_cap(name: str, request: Request, p: Principal = Depends(current_principal)):
-        body = await request.json() if (await request.body()) else {}
+        body = _body_dict(await request.json()) if (await request.body()) else {}
+        if "auth.mfa_enroll" in p.permissions and name not in identity.MFA_ENROLL_ALLOWED:
+            raise Unauthorized("mfa_setup_required", "A política de segurança exige configurar a verificação em duas etapas")
         return jsonable(await invoke(name, Ctx(principal=p, request_id=request.headers.get("x-request-id")), **body))
 
     @app.post("/api/sources/upload")
@@ -174,7 +285,8 @@ def create_app(*, start_background: bool = True) -> FastAPI:
         ctx = Ctx(principal=p)
         ctx.require("sources.write")
         ctx.require_project(project_id)
-        return jsonable(await add_source_bytes(ctx, project_id, file.filename or "arquivo", await file.read(), kind, None, confidential))
+        data = await _read_limited(file, MAX_UPLOAD_BYTES)
+        return jsonable(await add_source_bytes(ctx, project_id, Path(file.filename or "arquivo").name, data, kind, None, confidential))
 
     @app.get("/api/files")
     async def get_file(path: str, p: Principal = Depends(current_principal)):
@@ -186,7 +298,14 @@ def create_app(*, start_background: bool = True) -> FastAPI:
         f = Path(path).resolve()
         if root not in f.parents or not f.is_file():
             raise Forbidden("path_denied", "Arquivo fora do diretório raiz")
-        return FileResponse(f)
+        if not await _scope_allows_path(p, root, f):
+            raise Forbidden("project_denied", "Sem acesso a este projeto")
+        resp = FileResponse(f)
+        # HTML/SVG vindos dos apps testados nunca rodam script na origem do Qortex
+        resp.headers["Content-Security-Policy"] = SANDBOX_CSP
+        if f.suffix.lower() in (".html", ".htm", ".svg", ".xml", ".xhtml"):
+            resp.headers["Content-Disposition"] = f'attachment; filename="{f.name}"'
+        return resp
 
     # ---------- runners ----------
     async def runner(x_runner_token: str | None = Header(default=None)) -> dict:
@@ -222,31 +341,66 @@ def create_app(*, start_background: bool = True) -> FastAPI:
     @app.post("/api/runner/jobs/{job_id}/done")
     async def runner_done(job_id: int, body: dict, m: dict = Depends(runner)):
         from testpilot.core import queue
-        await queue.complete(job_id, ok=bool(body.get("ok")), error=body.get("error"))
+        async with connection() as conn:
+            mine = await conn.fetchval("SELECT leased_by=$2 AND status='leased' FROM run.jobs WHERE id=$1", job_id, m["code"])
+        if not mine:
+            raise Forbidden("job_not_leased", "Este trabalho não está reservado para esta máquina")
+        err = body.get("error")
+        await queue.complete(job_id, ok=bool(body.get("ok")), error=str(err)[:4000] if err else None)
         return {"ok": True}
 
     @app.post("/api/runner/events")
     async def runner_events(body: dict, m: dict = Depends(runner)):
         from testpilot.services.executions import handle_runner_event
-        out = [await handle_runner_event(m["id"], ev) for ev in body.get("events", [])]
+        evs = body.get("events", [])
+        if not isinstance(evs, list) or len(evs) > 500:
+            raise AppError("bad_events", "Lista de eventos inválida", status=422)
+        out = []
+        for ev in evs:
+            if not isinstance(ev, dict):
+                continue
+            if ev.get("type") == "evidence":    # evidência só pelo upload, que grava o arquivo no lugar certo
+                out.append({"ignored": "evidence"})
+                continue
+            if ev.get("case_run_id") is not None and not await _runner_owns(m, "case_run_id", ev["case_run_id"]):
+                raise Forbidden("case_not_leased", "Caso não pertence a um trabalho desta máquina")
+            if ev.get("session_id") is not None:     # ações do agente: a sessão precisa ser de um caso desta máquina
+                async with connection() as conn:
+                    cr_of = await conn.fetchval("SELECT case_run_id FROM agent.sessions WHERE id=$1", ev["session_id"])
+                if cr_of is None or not await _runner_owns(m, "case_run_id", cr_of):
+                    raise Forbidden("session_not_leased", "Sessão do agente não pertence a um trabalho desta máquina")
+            out.append(await handle_runner_event(m["id"], ev))
         return jsonable({"ok": True, "results": out})
 
     @app.get("/api/runner/artifact/{artifact_id}.zip")
     async def runner_artifact(artifact_id: int, m: dict = Depends(runner)):
         from testpilot.services.codegen import artifact_zip
+        if not await _runner_owns(m, "artifact_id", artifact_id):
+            raise Forbidden("artifact_not_leased", "Artefato não pertence a um trabalho desta máquina")
         return Response(await artifact_zip(artifact_id), media_type="application/zip")
 
     @app.post("/api/runner/evidence")
     async def runner_evidence(case_run_id: int = Form(...), kind: str = Form(...), name: str = Form(...),
                               file: UploadFile = File(...), m: dict = Depends(runner)):
+        import re as _re
         from testpilot.services.executions import handle_runner_event
+        if kind not in EVIDENCE_KINDS:
+            raise AppError("bad_kind", "Tipo de evidência inválido", status=422)
+        if not await _runner_owns(m, "case_run_id", case_run_id):
+            raise Forbidden("case_not_leased", "Caso não pertence a um trabalho desta máquina")
         async with connection() as conn:
             r = await conn.fetchrow("SELECT e.root_path, cr.case_code FROM run.case_runs cr JOIN run.executions e ON e.id=cr.execution_id "
                                     "WHERE cr.id=$1", case_run_id)
+        if not r:
+            raise AppError("case_not_found", "Caso não encontrado", status=404)
+        safe = _re.sub(r"[^\w.\-]+", "_", Path(name.replace("\\", "/")).name).lstrip(".")[:120] or "evidencia"
         sub = "logs" if kind in ("log", "har", "trace") else "evidencias"
-        dest = Path(r["root_path"]) / sub / r["case_code"] / Path(name).name
+        base = (Path(r["root_path"]) / sub / Path(r["case_code"]).name).resolve()
+        dest = (base / safe).resolve()
+        if base not in dest.parents:
+            raise Forbidden("path_denied", "Nome de arquivo inválido")
         dest.parent.mkdir(parents=True, exist_ok=True)
-        data = await file.read()
+        data = await _read_limited(file, MAX_EVIDENCE_BYTES)
         dest.write_bytes(data)
         await handle_runner_event(m["id"], {"type": "evidence", "case_run_id": case_run_id, "kind": kind, "path": str(dest),
                                             "size_bytes": len(data)})
@@ -255,6 +409,8 @@ def create_app(*, start_background: bool = True) -> FastAPI:
     @app.post("/api/runner/map_result")
     async def runner_map_result(body: dict, m: dict = Depends(runner)):
         from testpilot.services.mapping import store_live_result
+        if not await _runner_owns(m, "map_run_id", body.get("map_run_id")):
+            raise Forbidden("map_not_leased", "Mapeamento não pertence a um trabalho desta máquina")
         async with connection() as conn:
             pid = await conn.fetchval("SELECT project_id FROM map.runs WHERE id=$1", body["map_run_id"])
         return await store_live_result(pid, body["map_run_id"], body.get("pages", []))
@@ -264,6 +420,10 @@ def create_app(*, start_background: bool = True) -> FastAPI:
         """O agente pergunta a próxima ação à IA configurada para a tarefa 'agent' (chaves ficam só no servidor)."""
         from testpilot.ai.providers import complete, extract_json
         license_manager.ensure_module("agents")
+        async with connection() as conn:
+            busy = await conn.fetchval("SELECT EXISTS (SELECT 1 FROM run.jobs WHERE leased_by=$1 AND status='leased')", m["code"])
+        if not busy:   # a IA (e o custo dela) só atende runner com trabalho em andamento
+            raise Forbidden("no_active_job", "Nenhum trabalho em andamento nesta máquina")
         system = ('Você controla um navegador para executar um passo de teste. Responda só JSON '
                   '{"tool":"open|click|fill|select|expect_text|wait","args":[...]} ou {"tool":null} se impossível.')
         res = await complete("agent", system, json.dumps(body, ensure_ascii=False)[:12000])
@@ -291,19 +451,33 @@ def create_app(*, start_background: bool = True) -> FastAPI:
     @app.post("/api/hooks/{source}/{project_key}")
     async def hooks(source: str, project_key: str, request: Request):
         from testpilot.services.schedules import on_event
+        hook_limiter.hit(project_key.upper())
         raw = await request.body()
+        if len(raw) > 5 * 1024 * 1024:
+            raise AppError("payload_too_large", "Payload do webhook muito grande", status=413)
         async with connection() as conn:
             proj = await conn.fetchrow("SELECT id FROM core.projects WHERE key=$1", project_key.upper())
             secret = await conn.fetchval("SELECT s.ref FROM kb.git_repos g JOIN sec.secrets s ON s.id=g.webhook_secret_id WHERE g.project_id=$1",
                                          proj["id"]) if proj else None
             from testpilot.services.admin import secret_value
             key = await secret_value(conn, ref=secret) if secret else None
-        if not proj:
-            raise AppError("project_not_found", "Projeto não encontrado", status=404)
-        license_manager.ensure_module("ci_cd")
-        sig = request.headers.get("x-hub-signature-256") or request.headers.get("x-testpilot-signature") or ""
-        if key and not hmac.compare_digest(sig, "sha256=" + hmac.new(key.encode(), raw, hashlib.sha256).hexdigest()):
+        # mesma resposta para projeto inexistente e assinatura errada: não revela quais chaves de projeto existem
+        sig = request.headers.get("x-hub-signature-256") or request.headers.get("x-qortex-signature") \
+            or request.headers.get("x-testpilot-signature") or ""
+        if not proj or not key:
+            raise Unauthorized("webhook_not_configured",
+                               "Webhook sem segredo configurado. Defina o segredo do webhook no repositório do projeto.")
+        if not hmac.compare_digest(sig, "sha256=" + hmac.new(key.encode(), raw, hashlib.sha256).hexdigest()):
             raise Unauthorized("bad_signature", "Assinatura do webhook inválida")
+        license_manager.ensure_module("ci_cd")
+        delivery = request.headers.get("x-github-delivery") or request.headers.get("x-gitlab-event-uuid") \
+            or request.headers.get("x-qortex-delivery")
+        if delivery:
+            async with connection() as conn:
+                fresh = await conn.fetchval("INSERT INTO core.webhook_deliveries (delivery_id, project_id) VALUES ($1,$2) "
+                                            "ON CONFLICT DO NOTHING RETURNING true", f"{source}:{delivery}"[:200], proj["id"])
+            if not fresh:
+                return {"event": "duplicate", "executions": []}
         body = json.loads(raw or b"{}")
         if source == "git":
             if "pull_request" in body:
@@ -338,13 +512,18 @@ def create_app(*, start_background: bool = True) -> FastAPI:
 
     @app.get("/api/executions/{code}/report.html", response_class=HTMLResponse)
     async def report(code: str, p: Principal = Depends(current_principal)):
-        Ctx(principal=p).require("executions.read")
+        license_manager.ensure_active()
+        ctx = Ctx(principal=p)
+        ctx.require("executions.read")
         async with connection() as conn:
-            root = await conn.fetchval("SELECT root_path FROM run.executions WHERE code=$1", code)
-        f = Path(root or "") / "relatorios" / "relatorio.html"
+            e = await conn.fetchrow("SELECT root_path, project_id FROM run.executions WHERE code=$1", code)
+        if not e:
+            raise AppError("execution_not_found", "Execução não encontrada", status=404)
+        ctx.require_project(e["project_id"])
+        f = Path(e["root_path"] or "") / "relatorios" / "relatorio.html"
         if not f.exists():
             raise AppError("report_not_ready", "Relatório ainda não gerado", status=404)
-        return HTMLResponse(f.read_text(encoding="utf-8"))
+        return HTMLResponse(f.read_text(encoding="utf-8"), headers={"Content-Security-Policy": SANDBOX_CSP})
 
     # ---------- MCP ----------
     app.mount("/mcp", mcp_app)
@@ -356,8 +535,10 @@ def create_app(*, start_background: bool = True) -> FastAPI:
 
         @app.get("/{full_path:path}", include_in_schema=False)
         async def spa(full_path: str):
-            f = web / full_path
-            if full_path and f.is_file() and web in f.resolve().parents:
+            if full_path.startswith(("api/", "mcp")):
+                return JSONResponse({"error": "not_found", "message": "Rota inexistente"}, status_code=404)
+            f = (web / full_path).resolve()
+            if full_path and f.is_file() and web.resolve() in f.parents:
                 return FileResponse(f)
-            return FileResponse(web / "index.html")
+            return FileResponse(web / "index.html", headers={"Cache-Control": "no-cache"})
     return app

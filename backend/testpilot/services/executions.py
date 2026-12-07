@@ -343,7 +343,10 @@ async def _maybe_finalize(conn, execution_id: int) -> None:
 
 async def write_report(execution_id: int) -> str:
     """Relatório HTML + JUnit XML no diretório da execução (pasta relatorios)."""
-    from xml.sax.saxutils import escape
+    from html import escape as _esc
+
+    def escape(v) -> str:      # escapa também aspas (atributos HTML/XML)
+        return _esc(str(v if v is not None else ""), quote=True)
     async with connection() as conn:
         e = await conn.fetchrow("SELECT e.*, pl.name plan, v.label FROM run.executions e LEFT JOIN plan.plans pl ON pl.id=e.plan_id "
                                 "LEFT JOIN plan.versions v ON v.id=e.version_id WHERE e.id=$1", execution_id)
@@ -352,18 +355,18 @@ async def write_report(execution_id: int) -> str:
     d = Path(e["root_path"]) / "relatorios"
     d.mkdir(parents=True, exist_ok=True)
     s = e["summary"] or {}
-    trs = "".join(f"<tr><td>{escape(c['case_code'])}</td><td>{escape(c['title'] or '')}</td><td class='{c['status']}'>"
-                  f"{'regressão' if c['regression'] else c['status']}</td><td>{(c['duration_ms'] or 0) / 1000:.1f}s</td>"
+    trs = "".join(f"<tr><td>{escape(c['case_code'])}</td><td>{escape(c['title'] or '')}</td><td class='{escape(c['status'])}'>"
+                  f"{'regressão' if c['regression'] else escape(c['status'])}</td><td>{(c['duration_ms'] or 0) / 1000:.1f}s</td>"
                   f"<td>{escape(((c['error'] or {}).get('message') or '')[:300])}</td></tr>" for c in cases)
-    html = (f"<!doctype html><html lang='pt-BR'><meta charset='utf-8'><title>{e['code']}</title><style>body{{font-family:Segoe UI,Arial;margin:32px}}"
+    html = (f"<!doctype html><html lang='pt-BR'><meta charset='utf-8'><title>{escape(e['code'])}</title><style>body{{font-family:Segoe UI,Arial;margin:32px}}"
             "td,th{padding:6px 10px;border-bottom:1px solid #ddd;text-align:left}.passed{color:#047857}.failed,.error{color:#B91C1C}</style>"
-            f"<h1>Execução {e['code']} · {escape(e['plan'] or '')} {e['label'] or ''}</h1><p>Status: <b>{e['status']}</b> · "
+            f"<h1>Execução {escape(e['code'])} · {escape(e['plan'] or '')} {escape(e['label'] or '')}</h1><p>Status: <b>{escape(e['status'])}</b> · "
             f"passou {s.get('passed', 0)} · falhou {s.get('failed', 0)} · regressão {s.get('regression', 0)} · bloqueado {s.get('blocked', 0)}</p>"
             f"<table><tr><th>Caso</th><th>Título</th><th>Resultado</th><th>Duração</th><th>Detalhe</th></tr>{trs}</table></html>")
     (d / "relatorio.html").write_text(html, encoding="utf-8")
     tc = "".join(f'<testcase classname="{escape(e["plan"] or "plano")}" name="{escape(c["case_code"])}" time="{(c["duration_ms"] or 0) / 1000}">'
                  + (f'<failure message="{escape(((c["error"] or {}).get("message") or "falha")[:300])}"/>' if c["status"] in ("failed", "error") else "")
                  + ("<skipped/>" if c["status"] in ("skipped", "blocked") else "") + "</testcase>" for c in cases)
-    (d / "junit.xml").write_text(f'<?xml version="1.0" encoding="UTF-8"?><testsuite name="{e["code"]}" tests="{len(cases)}" '
+    (d / "junit.xml").write_text(f'<?xml version="1.0" encoding="UTF-8"?><testsuite name="{escape(e["code"])}" tests="{len(cases)}" '
                                  f'failures="{s.get("failed", 0) + s.get("regression", 0)}">{tc}</testsuite>', encoding="utf-8")
     return str(d)

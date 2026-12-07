@@ -10,14 +10,45 @@ from testpilot.core.capability import Ctx, capability
 from testpilot.core.errors import AppError, Conflict, NotFound, Unauthorized
 from testpilot.db.pool import connection, row, rows, transaction
 from testpilot.security import vault
-from testpilot.security.auth import (Principal, decode_access_token, hash_password, issue_access_token,
-                                     new_opaque_token, new_totp_secret, password_problems, sha256, totp_uri,
-                                     verify_password, verify_totp)
+from testpilot.security.auth import (Principal, burn_password_check, decode_access_token, hash_password,
+                                     issue_access_token, new_opaque_token, new_totp_secret, password_problems, sha256,
+                                     totp_step, totp_uri, verify_password)
+
+# Com MFA obrigatório pela política e ainda não configurado, a sessão só pode chamar estas funções
+MFA_ENROLL_ALLOWED = {"auth.me", "auth.mfa_setup", "auth.mfa_enable", "license.status"}
+MAX_MFA_FAILURES = 5
 from testpilot.services.audit import record
 
 
 async def _policy(conn) -> dict:
     return await conn.fetchval("SELECT value FROM core.settings WHERE key='security'") or {}
+
+
+def _ip_allowed(pol: dict, ip: str | None) -> bool:
+    """Política allowed_cidrs (ex.: ["10.0.0.0/8"]). Vazia = qualquer rede. Loopback é sempre aceito (console local)."""
+    import ipaddress
+    cidrs = pol.get("allowed_cidrs") or []
+    if not cidrs or not ip:
+        return True
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    if addr.is_loopback:
+        return True
+    for c in cidrs:
+        try:
+            if addr in ipaddress.ip_network(str(c), strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def _check_network(pol: dict, ip: str | None) -> None:
+    if not _ip_allowed(pol, ip):
+        from testpilot.core.errors import Forbidden
+        raise Forbidden("network_denied", "Acesso não permitido a partir desta rede (política de segurança)")
 
 
 async def _permissions(conn, user_id: int) -> tuple[frozenset[str], frozenset[int] | None]:
@@ -31,7 +62,10 @@ async def _permissions(conn, user_id: int) -> tuple[frozenset[str], frozenset[in
 
 
 async def bootstrap_admin(email: str, password: str, name: str = "Administrador") -> int:
-    problems = password_problems(password)
+    email = (email or "").strip()
+    if "@" not in email or len(email) > 254:
+        raise AppError("bad_email", "Informe um e-mail válido")
+    problems = password_problems(password, email=email, name=name)
     if problems:
         raise AppError("weak_password", "Senha fraca: " + ", ".join(problems))
     async with transaction() as conn:
@@ -53,9 +87,11 @@ async def login(email: str, password: str, ip: str | None, user_agent: str | Non
     fail: AppError | None = None
     async with transaction() as conn:
         pol = await _policy(conn)
-        u = await conn.fetchrow("SELECT * FROM sec.users WHERE email = $1 FOR UPDATE", email)
+        _check_network(pol, ip)
+        u = await conn.fetchrow("SELECT * FROM sec.users WHERE email = $1 FOR UPDATE", (email or "").strip())
         now = datetime.now(timezone.utc)
         if not u or u["status"] != "active":
+            burn_password_check(password)
             fail = Unauthorized("invalid_credentials", "Usuário ou senha inválidos")
         elif u["locked_until"] and u["locked_until"] > now:
             fail = Unauthorized("account_locked", "Conta bloqueada temporariamente por tentativas erradas",
@@ -86,13 +122,37 @@ async def login(email: str, password: str, ip: str | None, user_agent: str | Non
             "mfa_setup_required": bool(pol.get("mfa_required")) and not u["mfa_enabled"]}
 
 
+async def _accept_totp(conn, user_id: int, secret_enc: bytes | None, code: str) -> bool:
+    """Confere o código e grava o passo usado: o mesmo código não serve duas vezes."""
+    if not secret_enc:
+        return False
+    step = totp_step(vault.unseal(secret_enc).decode(), code)
+    if step is None:
+        return False
+    ok = await conn.fetchval("UPDATE sec.users SET mfa_last_step=$2 WHERE id=$1 AND (mfa_last_step IS NULL OR mfa_last_step < $2) "
+                             "RETURNING true", user_id, step)
+    return bool(ok)
+
+
 async def verify_mfa(principal: Principal, code: str) -> dict[str, Any]:
     s = get_settings()
+    fail: AppError | None = None
     async with transaction() as conn:
         u = await conn.fetchrow("SELECT mfa_secret_enc FROM sec.users WHERE id=$1", principal.user_id)
-        if not u or not u["mfa_secret_enc"] or not verify_totp(vault.unseal(u["mfa_secret_enc"]).decode(), code):
-            raise Unauthorized("invalid_mfa", "Código de verificação inválido")
-        await conn.execute("UPDATE sec.sessions SET mfa_passed = true WHERE id = $1::uuid", principal.session_id)
+        if not u or not await _accept_totp(conn, principal.user_id, u["mfa_secret_enc"], code):
+            n = await conn.fetchval("UPDATE sec.sessions SET mfa_failures = mfa_failures + 1 WHERE id=$1::uuid RETURNING mfa_failures",
+                                    principal.session_id)
+            if (n or 0) >= MAX_MFA_FAILURES:
+                await conn.execute("UPDATE sec.sessions SET revoked_at=now() WHERE id=$1::uuid", principal.session_id)
+                await conn.execute("INSERT INTO audit.events (actor_kind, actor_id, action, ip) VALUES ('user',$1,'auth.mfa_locked',$2::inet)",
+                                   str(principal.user_id), principal.ip)
+                fail = Unauthorized("mfa_locked", "Muitos códigos errados. Entre de novo com e-mail e senha.")
+            else:
+                fail = Unauthorized("invalid_mfa", "Código de verificação inválido")
+        else:
+            await conn.execute("UPDATE sec.sessions SET mfa_passed = true, mfa_failures = 0 WHERE id = $1::uuid", principal.session_id)
+    if fail:
+        raise fail
     return {"access_token": issue_access_token(s.jwt_secret, user_id=principal.user_id, session_id=principal.session_id,
                                                mfa=True, minutes=s.access_token_minutes)}
 
@@ -129,14 +189,18 @@ async def principal_from_access(token: str, ip: str | None) -> Principal:
         raise Unauthorized("invalid_token", "Token inválido ou expirado") from e
     async with connection() as conn:
         u = await conn.fetchrow(
-            """SELECT u.id, u.display_name, u.status, s.revoked_at FROM sec.users u
+            """SELECT u.id, u.display_name, u.status, u.mfa_enabled, s.revoked_at, s.expires_at FROM sec.users u
                JOIN sec.sessions s ON s.id = $2::uuid AND s.user_id = u.id WHERE u.id = $1""",
             int(claims["sub"]), claims["sid"])
-        if not u or u["status"] != "active" or u["revoked_at"]:
+        if not u or u["status"] != "active" or u["revoked_at"] or u["expires_at"] < datetime.now(timezone.utc):
             raise Unauthorized("invalid_session", "Sessão encerrada")
+        pol = await _policy(conn)
+        _check_network(pol, ip)
         perms, scope = await _permissions(conn, u["id"])
     if not claims.get("mfa"):
         perms = frozenset({"auth.mfa_pending"})
+    elif pol.get("mfa_required") and not u["mfa_enabled"]:
+        perms = frozenset({"auth.mfa_enroll"})   # política exige MFA: só pode configurá-lo
     return Principal(kind="user", user_id=u["id"], display=u["display_name"], permissions=perms,
                      project_scope=scope, session_id=claims["sid"], ip=ip)
 
@@ -152,6 +216,7 @@ async def principal_from_api_token(token: str, ip: str | None) -> Principal:
         u = await conn.fetchrow("SELECT display_name, status FROM sec.users WHERE id=$1", t["user_id"])
         if u["status"] != "active":
             raise Unauthorized("user_disabled", "Usuário do token está desativado")
+        _check_network(await _policy(conn), ip)
         perms, scope = await _permissions(conn, t["user_id"])
     if t["scopes"]:
         perms = perms & frozenset(t["scopes"])
@@ -168,29 +233,106 @@ async def me(ctx: Ctx) -> dict:
         u = row(await conn.fetchrow("SELECT public_id, email, display_name, mfa_enabled, auth_provider FROM sec.users WHERE id=$1",
                                     p.user_id)) if p.user_id else {}
     return {**(u or {}), "permissions": sorted(p.permissions),
-            "projects": None if p.project_scope is None else sorted(p.project_scope)}
+            "projects": None if p.project_scope is None else sorted(p.project_scope),
+            "mfa_enroll_required": "auth.mfa_enroll" in p.permissions}
+
+
+def _user_only(ctx: Ctx) -> None:
+    if ctx.principal.kind != "user" or not ctx.principal.user_id:
+        from testpilot.core.errors import Forbidden
+        raise Forbidden("user_session_required", "Disponível só para a sessão do próprio usuário (não por token de API)")
 
 
 @capability("auth.mfa_setup", license_exempt=True, mutates=True)
-async def mfa_setup(ctx: Ctx) -> dict:
-    """Gera um novo segredo TOTP para o usuário (ativa após confirmar com auth.mfa_enable)."""
+async def mfa_setup(ctx: Ctx, current_code: str | None = None) -> dict:
+    """Gera um novo segredo TOTP (fica pendente até auth.mfa_enable). Se o MFA já estiver ligado, exige o código atual:
+    trocar de aparelho não desliga a proteção nem permite que uma sessão roubada a desligue."""
+    _user_only(ctx)
     secret = new_totp_secret()
-    async with connection() as conn:
-        email = await conn.fetchval("UPDATE sec.users SET mfa_secret_enc=$2, mfa_enabled=false WHERE id=$1 RETURNING email",
-                                    ctx.principal.user_id, vault.seal(secret.encode()))
-    return {"secret": secret, "otpauth_uri": totp_uri(secret, email)}
+    async with transaction() as conn:
+        u = await conn.fetchrow("SELECT email, mfa_enabled, mfa_secret_enc FROM sec.users WHERE id=$1 FOR UPDATE", ctx.principal.user_id)
+        if u["mfa_enabled"] and not await _accept_totp(conn, ctx.principal.user_id, u["mfa_secret_enc"], current_code or ""):
+            raise AppError("current_mfa_required", "Informe o código atual do app autenticador para trocar de aparelho", status=403)
+        await conn.execute("UPDATE sec.users SET mfa_pending_enc=$2 WHERE id=$1", ctx.principal.user_id, vault.seal(secret.encode()))
+    return {"secret": secret, "otpauth_uri": totp_uri(secret, u["email"])}
 
 
 @capability("auth.mfa_enable", license_exempt=True, mutates=True)
 async def mfa_enable(ctx: Ctx, code: str) -> dict:
-    """Confirma o código do app autenticador e liga o MFA."""
-    async with connection() as conn:
-        enc = await conn.fetchval("SELECT mfa_secret_enc FROM sec.users WHERE id=$1", ctx.principal.user_id)
-        if not enc or not verify_totp(vault.unseal(enc).decode(), code):
+    """Confirma o código do app autenticador e liga o MFA com o novo segredo."""
+    _user_only(ctx)
+    async with transaction() as conn:
+        u = await conn.fetchrow("SELECT mfa_pending_enc, mfa_secret_enc, mfa_enabled FROM sec.users WHERE id=$1 FOR UPDATE",
+                                ctx.principal.user_id)
+        pending = u["mfa_pending_enc"] or (None if u["mfa_enabled"] else u["mfa_secret_enc"])
+        if not pending:
+            raise AppError("mfa_setup_first", "Gere o segredo antes (auth.mfa_setup)")
+        step = totp_step(vault.unseal(pending).decode(), code)
+        if step is None:
             raise AppError("invalid_mfa", "Código inválido")
-        await conn.execute("UPDATE sec.users SET mfa_enabled=true WHERE id=$1", ctx.principal.user_id)
+        await conn.execute("UPDATE sec.users SET mfa_secret_enc=$2, mfa_pending_enc=NULL, mfa_enabled=true, mfa_last_step=$3 WHERE id=$1",
+                           ctx.principal.user_id, pending, step)
+        # outras sessões abertas antes do MFA precisam entrar de novo
+        await conn.execute("UPDATE sec.sessions SET revoked_at=now() WHERE user_id=$1 AND id<>$2::uuid AND revoked_at IS NULL",
+                           ctx.principal.user_id, ctx.principal.session_id)
         await conn.execute("UPDATE sec.sessions SET mfa_passed=true WHERE id=$1::uuid", ctx.principal.session_id)
-    return {"mfa_enabled": True}
+    s = get_settings()
+    return {"mfa_enabled": True,
+            "access_token": issue_access_token(s.jwt_secret, user_id=ctx.principal.user_id, session_id=ctx.principal.session_id,
+                                               mfa=True, minutes=s.access_token_minutes)}
+
+
+@capability("auth.change_password", license_exempt=True, mutates=True)
+async def change_password(ctx: Ctx, current_password: str, new_password: str) -> dict:
+    """Troca a própria senha (exige a senha atual) e encerra as outras sessões."""
+    _user_only(ctx)
+    async with transaction() as conn:
+        u = await conn.fetchrow("SELECT email, display_name, password_hash, auth_provider FROM sec.users WHERE id=$1 FOR UPDATE",
+                                ctx.principal.user_id)
+        if u["auth_provider"] != "local":
+            raise AppError("external_auth", "A senha deste usuário é gerenciada pelo provedor externo")
+        if not verify_password(u["password_hash"], current_password):
+            raise AppError("bad_current_password", "Senha atual incorreta", status=403)
+        if verify_password(u["password_hash"], new_password):
+            raise AppError("same_password", "A nova senha precisa ser diferente da atual")
+        problems = password_problems(new_password, (await _policy(conn)).get("password_min_length", 12),
+                                     email=u["email"], name=u["display_name"])
+        if problems:
+            raise AppError("weak_password", "Senha fraca: " + ", ".join(problems))
+        await conn.execute("UPDATE sec.users SET password_hash=$2, password_changed_at=now() WHERE id=$1",
+                           ctx.principal.user_id, hash_password(new_password))
+        await conn.execute("UPDATE sec.sessions SET revoked_at=now() WHERE user_id=$1 AND id<>$2::uuid AND revoked_at IS NULL",
+                           ctx.principal.user_id, ctx.principal.session_id)
+    return {"ok": True}
+
+
+@capability("auth.sessions_list", license_exempt=True)
+async def sessions_list(ctx: Ctx, user_id: int | None = None) -> list[dict]:
+    """Sessões abertas (navegadores) do usuário. Outros usuários: exige sessions.manage."""
+    target = user_id or ctx.principal.user_id
+    if target != ctx.principal.user_id:
+        ctx.require("sessions.manage")
+    async with connection() as conn:
+        return rows(await conn.fetch(
+            """SELECT id, host(ip) ip, user_agent, created_at, last_seen_at, expires_at, mfa_passed, id = $2::uuid AS current
+               FROM sec.sessions WHERE user_id=$1 AND revoked_at IS NULL AND expires_at > now() ORDER BY last_seen_at DESC""",
+            target, ctx.principal.session_id or "00000000-0000-0000-0000-000000000000"))
+
+
+@capability("auth.sessions_revoke", license_exempt=True, mutates=True)
+async def sessions_revoke(ctx: Ctx, session_id: str | None = None, all_others: bool = False, user_id: int | None = None) -> dict:
+    """Encerra uma sessão, ou todas as outras do usuário."""
+    target = user_id or ctx.principal.user_id
+    if target != ctx.principal.user_id:
+        ctx.require("sessions.manage")
+    async with connection() as conn:
+        if all_others:
+            r = await conn.execute("UPDATE sec.sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL "
+                                   "AND id IS DISTINCT FROM $2::uuid", target, ctx.principal.session_id)
+        else:
+            r = await conn.execute("UPDATE sec.sessions SET revoked_at=now() WHERE id=$1::uuid AND user_id=$2 AND revoked_at IS NULL",
+                                   session_id, target)
+    return {"revoked": int(r.split()[-1])}
 
 
 @capability("users.list", permission="users.manage")
@@ -217,7 +359,8 @@ async def users_create(ctx: Ctx, email: str, display_name: str, roles: list[str]
         if auth_provider == "local":
             if not password:
                 raise AppError("password_required", "Informe a senha inicial")
-            problems = password_problems(password, (await _policy(conn)).get("password_min_length", 12))
+            problems = password_problems(password, (await _policy(conn)).get("password_min_length", 12),
+                                         email=email, name=display_name)
             if problems:
                 raise AppError("weak_password", "Senha fraca: " + ", ".join(problems))
             pwh = hash_password(password)
@@ -241,11 +384,36 @@ async def _set_roles(conn, user_id: int, roles: list[str], project_id: int | Non
         await conn.execute("INSERT INTO sec.user_roles (user_id, role_id, project_id) VALUES ($1,$2,$3)", user_id, r["id"], project_id)
 
 
+async def _ensure_other_admin(conn, user_id: int) -> None:
+    """Nunca deixa o sistema sem um administrador global ativo."""
+    others = await conn.fetchval(
+        """SELECT count(DISTINCT u.id) FROM sec.users u JOIN sec.user_roles ur ON ur.user_id=u.id
+           WHERE ur.role_id=1 AND ur.project_id IS NULL AND u.status='active' AND u.id<>$1""", user_id)
+    if not others:
+        raise Conflict("last_admin", "Este é o último administrador ativo. Cadastre outro administrador antes.")
+
+
 @capability("users.set_roles", permission="users.manage", mutates=True)
 async def users_set_roles(ctx: Ctx, user_id: int, roles: list[str], project_id: int | None = None) -> dict:
     """Define os perfis do usuário (globais ou de um projeto)."""
     async with transaction() as conn:
+        if project_id is None and "admin" not in roles:
+            await _ensure_other_admin(conn, user_id)
         await _set_roles(conn, user_id, roles, project_id)
+        await conn.execute("UPDATE sec.sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL AND $1<>$2",
+                           user_id, ctx.principal.user_id or 0)   # permissões mudaram: entra de novo
+    return {"ok": True}
+
+
+@capability("users.reset_mfa", permission="users.manage", mutates=True)
+async def users_reset_mfa(ctx: Ctx, user_id: int) -> dict:
+    """Desliga o MFA de outro usuário (aparelho perdido). Ele configura de novo no próximo login."""
+    if user_id == ctx.principal.user_id:
+        raise AppError("self_reset", "Para o seu próprio MFA, use a troca de aparelho no seu perfil")
+    async with transaction() as conn:
+        await conn.execute("UPDATE sec.users SET mfa_enabled=false, mfa_secret_enc=NULL, mfa_pending_enc=NULL, mfa_last_step=NULL "
+                           "WHERE id=$1", user_id)
+        await conn.execute("UPDATE sec.sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL", user_id)
     return {"ok": True}
 
 
@@ -254,7 +422,11 @@ async def users_set_status(ctx: Ctx, user_id: int, status: str) -> dict:
     """Ativa ou desativa um usuário (desativar encerra as sessões)."""
     if status not in ("active", "disabled"):
         raise AppError("bad_status", "Status inválido")
+    if status == "disabled" and user_id == ctx.principal.user_id:
+        raise AppError("self_disable", "Você não pode desativar o próprio usuário")
     async with transaction() as conn:
+        if status == "disabled":
+            await _ensure_other_admin(conn, user_id)
         await conn.execute("UPDATE sec.users SET status=$2 WHERE id=$1", user_id, status)
         if status == "disabled":
             await conn.execute("UPDATE sec.sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL", user_id)
@@ -264,6 +436,13 @@ async def users_set_status(ctx: Ctx, user_id: int, status: str) -> dict:
 @capability("api_tokens.create", license_exempt=False, mutates=True)
 async def api_tokens_create(ctx: Ctx, name: str, scopes: list[str] | None = None, expires_days: int | None = 90) -> dict:
     """Cria token de API para cliente MCP ou CI. O valor aparece só uma vez."""
+    _user_only(ctx)   # token não cria token (evita persistência de um token vazado)
+    if expires_days is None or not 1 <= int(expires_days) <= 365:
+        raise AppError("bad_expiry", "Validade do token: de 1 a 365 dias")
+    if scopes:
+        unknown = set(scopes) - set(ctx.principal.permissions)
+        if unknown:
+            raise AppError("scope_not_owned", f"Você não tem estas permissões: {', '.join(sorted(unknown))}")
     token = new_opaque_token("tpk")
     async with connection() as conn:
         tid = await conn.fetchval(
@@ -306,6 +485,18 @@ async def policies_set(ctx: Ctx, policies: dict) -> dict:
     bad = set(policies) - allowed
     if bad:
         raise AppError("bad_policy", f"Chaves inválidas: {', '.join(bad)}")
+    import ipaddress
+    for c in policies.get("allowed_cidrs") or []:
+        try:
+            ipaddress.ip_network(str(c), strict=False)
+        except ValueError as e:
+            raise AppError("bad_cidr", f"Faixa de rede inválida: {c}") from e
+    ranges = {"session_idle_minutes": (5, 720), "lockout_attempts": (3, 20), "lockout_minutes": (1, 1440), "password_min_length": (10, 64)}
+    for k, (lo, hi) in ranges.items():
+        if k in policies and not lo <= int(policies[k]) <= hi:
+            raise AppError("bad_policy", f"{k}: use um valor entre {lo} e {hi}")
+    if policies.get("allowed_cidrs") and ctx.principal.ip and not _ip_allowed(policies, ctx.principal.ip):
+        raise AppError("would_lock_out", "A faixa informada não inclui o seu IP atual: você perderia o acesso")
     async with connection() as conn:
         v = await conn.fetchval("UPDATE core.settings SET value = value || $1, updated_by=$2, updated_at=now() "
                                 "WHERE key='security' RETURNING value", policies, ctx.principal.user_id)
