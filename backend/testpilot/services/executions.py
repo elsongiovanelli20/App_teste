@@ -1,0 +1,369 @@
+"""Execuções: disparo (manual, agenda, Git, PR, BPM, release), fila para os runners, eventos, regressão e relatório."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from testpilot.core import queue
+from testpilot.core.capability import Ctx, capability
+from testpilot.core.errors import AppError, NotFound
+from testpilot.db.pool import connection, row, rows, transaction
+from testpilot.licensing.manager import license_manager
+from testpilot.services.admin import project_dir
+from testpilot.services.audit import record
+
+FINAL = ("passed", "failed", "error", "skipped", "blocked", "aborted")
+
+
+def _requires(case: dict, mode: str, app_type: str = "web") -> list[str]:
+    kinds = set(case.get("kinds") or [])
+    steps = case.get("steps") or []
+    ui = any(s.get("parsed") and s["parsed"]["kind"] not in ("api", "wait") for s in steps)
+    req = ["python"]
+    if mode == "agent":
+        req.append("agent")
+    elif ui:
+        req.append("browser")
+    if "desktop" in kinds or app_type in ("desktop", "sap_gui"):
+        req = [r for r in req if r != "browser"] + ["desktop"]
+    return req
+
+
+async def start_execution(ctx: Ctx, *, plan_id: int, version_id: int | None = None, mode: str | None = None,
+                          case_codes: list[str] | None = None, trigger: str = "manual", trigger_ref: dict | None = None,
+                          environment: str | None = None, priority: int | None = None, schedule_id: int | None = None,
+                          build_label: str | None = None, allow_review: bool = False) -> dict:
+    from testpilot.services.codegen import build_artifact
+    from testpilot.services.plans import load_version
+
+    async with connection() as conn:
+        p = await conn.fetchrow("SELECT * FROM plan.plans WHERE id=$1", plan_id)
+        if not p:
+            raise NotFound("plan_not_found", "Plano não encontrado")
+        ctx.require_project(p["project_id"])
+        vid = version_id or p["current_version_id"]
+        if not vid:
+            raise AppError("no_approved_version", "O plano não tem versão aprovada")
+        v = await load_version(conn, vid)
+        if v["status"] not in ("approved", "superseded") and not (allow_review and v["status"] == "in_review"):
+            raise AppError("not_approved", "Só versões aprovadas podem ser executadas")
+        mode = mode or p["default_mode"]
+        cases = [c for s in v["suites"] for c in s["cases"] if not case_codes or c["code"] in case_codes]
+        if not cases:
+            raise AppError("no_cases", "Nenhum caso selecionado")
+        needs_agent = mode in ("agent", "hybrid") or any(c["exec_mode"] != "script" for c in cases)
+        if mode != "agent":
+            license_manager.ensure_module("scripts")
+        if needs_agent and mode != "script":
+            license_manager.ensure_module("agents")
+        art = await conn.fetchrow("SELECT id FROM code.artifacts WHERE version_id=$1 AND status='ready' ORDER BY revision DESC LIMIT 1", vid)
+        env = await conn.fetchrow("SELECT * FROM core.environments WHERE project_id=$1 AND ($2::text IS NULL OR name=$2) ORDER BY id LIMIT 1",
+                                  p["project_id"], environment)
+        proj_key, app_type = await conn.fetchrow("SELECT key, app_type FROM core.projects WHERE id=$1", p["project_id"])
+        baseline = await conn.fetchval("SELECT id FROM run.executions WHERE plan_id=$1 AND status IN ('passed','failed','partial') "
+                                       "ORDER BY finished_at DESC NULLS LAST LIMIT 1", plan_id)
+        pri_order = await conn.fetchval("SELECT value FROM core.settings WHERE key='queue_priority'") or []
+    if not art and mode != "agent":
+        built = await build_artifact(await _new_artifact(vid, ctx.principal.user_id))
+        art_id = built["artifact_id"]
+    else:
+        art_id = art["id"] if art else None
+    if priority is None:
+        t = {"pull_request": "pull_request", "push": "push", "release": "release", "deploy_bpm": "deploy_bpm",
+             "schedule": "schedule"}.get(trigger, "manual")
+        priority = 100 - 10 * (pri_order.index(t) if t in pri_order else len(pri_order))
+    async with transaction() as conn:
+        code = "E-" + str(await conn.fetchval("SELECT nextval('run.execution_code_seq')"))
+        root = (await project_dir(proj_key)) / "execucoes" / f"{datetime.now():%Y-%m-%d}_{code}"
+        types = sorted({k for c in cases for k in (c.get("kinds") or []) if k in ("api", "visual", "bpm", "performance")} |
+                       ({"ui"} if any(any(s.get("parsed") and s["parsed"]["kind"] != "api" for s in c["steps"]) for c in cases) else set()) |
+                       ({"agent"} if needs_agent and mode != "script" else set()))
+        eid = await conn.fetchval(
+            """INSERT INTO run.executions (code, project_id, plan_id, version_id, artifact_id, environment_id, schedule_id, trigger,
+                   trigger_ref, mode, test_types, priority, build_label, baseline_id, case_filter, requested_by, root_path)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id""",
+            code, p["project_id"], plan_id, vid, art_id, env["id"] if env else None, schedule_id, trigger, trigger_ref or {},
+            mode, types, priority, build_label, baseline, case_codes, ctx.principal.user_id, str(root))
+        locks = [f"env:{env['id']}:write"] if env and env["write_lock"] else []
+        bypass_secret = await conn.fetchval("SELECT id FROM sec.secrets WHERE ref=$1", (env["bypass"] or {}).get("secret_ref")) \
+            if env and (env["bypass"] or {}).get("secret_ref") else None
+        for c in cases:
+            effective = c["exec_mode"] if mode == "hybrid" else ("agent" if mode == "agent" else
+                                                                ("script" if c["steps"] else "agent"))
+            if effective != "script" and mode == "script":
+                effective = "script"  # modo script força tudo determinístico; passos livres viram "pendente de agente"
+            cr = await conn.fetchval(
+                "INSERT INTO run.case_runs (execution_id, project_id, case_id, case_code, total_steps) VALUES ($1,$2,$3,$4,$5) RETURNING id",
+                eid, p["project_id"], c["id"], c["code"], len(c["steps"]))
+            await queue.enqueue(conn, kind="agent_session" if effective == "agent" else "case_run", target="runner",
+                                project_id=p["project_id"], execution_id=eid, priority=priority,
+                                requires=_requires(c, effective, app_type), locks=locks, max_attempts=2,
+                                payload={"case_run_id": cr, "case_code": c["code"], "artifact_id": art_id,
+                                         "test_file": f"tests/test_{_slug(c['code'])}.py", "mode": effective,
+                                         "title": c["title"], "expected": c.get("expected"),
+                                         "instructions": c.get("agent_instructions"),
+                                         "steps": [s["action"] for s in c["steps"]],
+                                         "base_url": env["base_url"] if env else None,
+                                         "credential_secret_id": env["credential_secret_id"] if env else None,
+                                         "bypass_header": (env["bypass"] or {}).get("header") if env else None,
+                                         "app_kind": "desktop" if app_type in ("desktop", "sap_gui") else "web",
+                                         "executable": env["executable"] if env else None,
+                                         "bypass_secret_id": bypass_secret})
+    await record(ctx, action="executions.started", target_kind="execution", target_id=code, project_id=p["project_id"],
+                 details={"trigger": trigger, "cases": len(cases), "mode": mode})
+    return {"execution_id": eid, "code": code, "cases": len(cases), "root_path": str(root)}
+
+
+def _slug(s: str) -> str:
+    import re
+    return re.sub(r"[^a-z0-9]+", "_", s.lower()).strip("_")[:50] or "caso"
+
+
+async def _new_artifact(version_id: int, user_id: int | None) -> int:
+    async with connection() as conn:
+        rev = (await conn.fetchval("SELECT max(revision) FROM code.artifacts WHERE version_id=$1", version_id) or 0) + 1
+        return await conn.fetchval("INSERT INTO code.artifacts (version_id, revision, framework, created_by) VALUES ($1,$2,'playwright',$3) RETURNING id",
+                                   version_id, rev, user_id)
+
+
+@capability("executions.start", permission="executions.run", mutates=False)
+async def executions_start(ctx: Ctx, plan_id: int, version_id: int | None = None, mode: str | None = None,
+                           case_codes: list[str] | None = None, environment: str | None = None,
+                           build_label: str | None = None) -> dict:
+    """Executa um plano aprovado (todos os casos ou só os códigos informados) no modo script, agente ou híbrido."""
+    return await start_execution(ctx, plan_id=plan_id, version_id=version_id, mode=mode, case_codes=case_codes,
+                                 trigger="mcp" if ctx.via == "mcp" else "manual", environment=environment, build_label=build_label)
+
+
+@capability("executions.list", permission="executions.read")
+async def executions_list(ctx: Ctx, project_id: int | None = None, status: str | None = None, limit: int = 50) -> list[dict]:
+    """Execuções recentes com resumo."""
+    scope = ctx.principal.project_scope
+    async with connection() as conn:
+        return rows(await conn.fetch(
+            """SELECT e.id, e.code, p.key project_key, p.name project, pl.name plan, v.label version, e.mode, e.trigger, e.trigger_ref,
+                      e.status, e.summary, e.test_types, e.build_label, e.queued_at, e.started_at, e.finished_at,
+                      extract(epoch FROM (coalesce(e.finished_at, now()) - e.started_at))::int duration_s
+               FROM run.executions e JOIN core.projects p ON p.id=e.project_id
+               LEFT JOIN plan.plans pl ON pl.id=e.plan_id LEFT JOIN plan.versions v ON v.id=e.version_id
+               WHERE ($1::bigint IS NULL OR e.project_id=$1) AND ($2::text IS NULL OR e.status=$2)
+                 AND ($3::bigint[] IS NULL OR e.project_id = ANY($3))
+               ORDER BY e.queued_at DESC LIMIT $4""", project_id, status, list(scope) if scope is not None else None, min(limit, 500)))
+
+
+@capability("executions.get", permission="executions.read")
+async def executions_get(ctx: Ctx, execution_id: int | None = None, code: str | None = None) -> dict:
+    """Relatório da execução: casos, regressões, diagnóstico, evidências e comparação com a baseline."""
+    async with connection() as conn:
+        e = row(await conn.fetchrow("SELECT e.*, p.key project_key, pl.name plan, v.label version, b.code baseline_code "
+                                    "FROM run.executions e JOIN core.projects p ON p.id=e.project_id LEFT JOIN plan.plans pl ON pl.id=e.plan_id "
+                                    "LEFT JOIN plan.versions v ON v.id=e.version_id LEFT JOIN run.executions b ON b.id=e.baseline_id "
+                                    "WHERE e.id=$1 OR e.code=$2", execution_id, code))
+        if not e:
+            raise NotFound("execution_not_found", "Execução não encontrada")
+        ctx.require_project(e["project_id"])
+        e["cases"] = rows(await conn.fetch(
+            """SELECT cr.id, cr.case_code, c.title, cr.status, cr.regression, cr.autocorrected, cr.attempt, cr.current_step,
+                      cr.total_steps, cr.duration_ms, cr.error, m.code machine,
+                      (SELECT status FROM run.case_runs b WHERE b.execution_id=$2 AND b.case_code=cr.case_code LIMIT 1) baseline_status,
+                      (SELECT count(*) FROM run.evidences ev WHERE ev.case_run_id=cr.id) evidences,
+                      (SELECT json_build_object('decision', decision, 'author', author, 'confidence', confidence, 'rationale', rationale)
+                         FROM run.verdicts vd WHERE vd.case_run_id=cr.id ORDER BY created_at DESC LIMIT 1) verdict
+               FROM run.case_runs cr LEFT JOIN plan.cases c ON c.id=cr.case_id LEFT JOIN run.machines m ON m.id=cr.machine_id
+               WHERE cr.execution_id=$1 ORDER BY cr.case_code""", e["id"], e["baseline_id"]))
+    return e
+
+
+@capability("executions.case_detail", permission="executions.read")
+async def executions_case_detail(ctx: Ctx, case_run_id: int) -> dict:
+    """Passos, evidências e logs de um caso executado."""
+    async with connection() as conn:
+        cr = row(await conn.fetchrow("SELECT * FROM run.case_runs WHERE id=$1", case_run_id))
+        if not cr:
+            raise NotFound("case_run_not_found", "Caso não encontrado")
+        ctx.require_project(cr["project_id"])
+        cr["steps"] = rows(await conn.fetch("SELECT ord, name, status, duration_ms, locator_used, screenshot, message FROM run.step_runs "
+                                            "WHERE case_run_id=$1 ORDER BY ord, id", case_run_id))
+        cr["evidences"] = rows(await conn.fetch("SELECT id, kind, path, size_bytes FROM run.evidences WHERE case_run_id=$1 ORDER BY id", case_run_id))
+        cr["logs"] = rows(await conn.fetch("SELECT ts, level, component, message FROM obs.logs WHERE case_run_id=$1 ORDER BY ts LIMIT 500", case_run_id))
+    return cr
+
+
+@capability("executions.live", module="observability", permission="executions.read")
+async def executions_live(ctx: Ctx, project_id: int | None = None) -> dict:
+    """Monitor ao vivo: casos em andamento (status, passo, tempo, máquina, projeto) e telemetria das máquinas."""
+    async with connection() as conn:
+        live = rows(await conn.fetch(
+            """SELECT v.*, extract(epoch FROM (now() - v.started_at))::int elapsed_s
+               FROM run.v_live_case_runs v JOIN core.projects p ON p.key=v.project_key
+               WHERE ($1::bigint IS NULL OR p.id=$1) ORDER BY v.started_at NULLS LAST, v.id LIMIT 500""", project_id))
+        recent = rows(await conn.fetch(
+            """SELECT cr.case_code, cr.status, cr.duration_ms, e.code execution_code, p.key project_key, m.code machine_code, cr.finished_at
+               FROM run.case_runs cr JOIN run.executions e ON e.id=cr.execution_id JOIN core.projects p ON p.id=cr.project_id
+               LEFT JOIN run.machines m ON m.id=cr.machine_id
+               WHERE cr.finished_at > now() - interval '30 minutes' AND ($1::bigint IS NULL OR cr.project_id=$1)
+               ORDER BY cr.finished_at DESC LIMIT 50""", project_id))
+        machines = rows(await conn.fetch(
+            """SELECT m.id, m.code, m.hostname, m.os, m.kind, m.status, m.capabilities, m.cpu_cores, m.ram_gb, m.gpu, m.max_slots,
+                      m.last_heartbeat_at, mm.cpu, mm.ram, mm.gpu gpu_pct, mm.disk, mm.net_kbps, mm.temp_c, mm.active_slots
+               FROM run.machines m LEFT JOIN LATERAL (SELECT * FROM obs.machine_metrics x WHERE x.machine_id=m.id
+                                                      AND x.ts > now() - interval '10 minutes' ORDER BY ts DESC LIMIT 1) mm ON true
+               ORDER BY m.code"""))
+        counts = row(await conn.fetchrow(
+            """SELECT count(*) FILTER (WHERE status IN ('running','retrying')) running, count(*) FILTER (WHERE status='queued') queued,
+                      count(*) FILTER (WHERE status='waiting_human') waiting_human
+               FROM run.case_runs WHERE created_at > now() - interval '2 days' AND status IN ('queued','running','retrying','waiting_human')"""))
+    return {"live": live, "recent": recent, "machines": machines, "counts": counts}
+
+
+@capability("executions.abort", permission="executions.run", mutates=True)
+async def executions_abort(ctx: Ctx, execution_id: int) -> dict:
+    """Interrompe a execução: cancela o que está na fila e pede aos runners para abortar o que está rodando."""
+    async with transaction() as conn:
+        await conn.execute("UPDATE run.jobs SET status='cancelled', finished_at=now() WHERE execution_id=$1 AND status='ready'", execution_id)
+        await conn.execute("UPDATE run.case_runs SET status='aborted', finished_at=now() WHERE execution_id=$1 AND status='queued'", execution_id)
+        await conn.execute("UPDATE run.executions SET status='aborted', finished_at=now() WHERE id=$1 AND status IN ('queued','running','waiting_human')",
+                           execution_id)
+    return {"ok": True}
+
+
+@capability("executions.rerun", permission="executions.run")
+async def executions_rerun(ctx: Ctx, execution_id: int, only_failed: bool = True, case_codes: list[str] | None = None) -> dict:
+    """Reexecuta falhas (ou os casos informados) com a versão aprovada atual do plano."""
+    async with connection() as conn:
+        e = await conn.fetchrow("SELECT plan_id, mode FROM run.executions WHERE id=$1", execution_id)
+        if not e:
+            raise NotFound("execution_not_found", "Execução não encontrada")
+        if case_codes is None and only_failed:
+            case_codes = [r["case_code"] for r in await conn.fetch(
+                "SELECT case_code FROM run.case_runs WHERE execution_id=$1 AND status IN ('failed','error','blocked')", execution_id)]
+    if not case_codes and only_failed:
+        raise AppError("nothing_to_rerun", "Nenhuma falha para reexecutar")
+    return await start_execution(ctx, plan_id=e["plan_id"], mode=e["mode"], case_codes=case_codes, trigger="rerun",
+                                 trigger_ref={"rerun_of": execution_id})
+
+
+# ---------------- eventos vindos do runner ----------------
+async def handle_runner_event(machine_id: int, ev: dict[str, Any]) -> dict:
+    t = ev.get("type")
+    cr_id = ev.get("case_run_id")
+    async with transaction() as conn:
+        cr = await conn.fetchrow("SELECT id, execution_id, project_id, case_code, attempt FROM run.case_runs WHERE id=$1", cr_id) if cr_id else None
+        if t == "case_started" and cr:
+            await conn.execute("UPDATE run.case_runs SET status='running', machine_id=$2, started_at=coalesce(started_at, now()), "
+                               "attempt=$3 WHERE id=$1", cr_id, machine_id, ev.get("attempt", 1))
+            await conn.execute("UPDATE run.executions SET status='running', started_at=coalesce(started_at, now()) WHERE id=$1 AND status='queued'",
+                               cr["execution_id"])
+        elif t == "step" and cr:
+            await conn.execute("INSERT INTO run.step_runs (case_run_id, ord, name, status, duration_ms, locator_used, screenshot, message) "
+                               "VALUES ($1,$2,$3,$4,$5,$6,$7,$8)", cr_id, ev["ord"], ev["name"][:500], ev["status"], ev.get("duration_ms"),
+                               ev.get("locator"), ev.get("screenshot"), (ev.get("message") or "")[:2000])
+            await conn.execute("UPDATE run.case_runs SET current_step=$2, current_step_text=$3, "
+                               "autocorrected = autocorrected OR $4 WHERE id=$1", cr_id, ev["ord"], ev["name"][:300],
+                               ev.get("locator") in ("ocr_text", "image_anchor", "coordinates", "tab"))
+        elif t == "case_status" and cr:
+            await conn.execute("UPDATE run.case_runs SET status=$2 WHERE id=$1", cr_id, ev["status"])
+            if ev["status"] == "waiting_human":
+                await conn.execute("UPDATE run.executions SET status='waiting_human' WHERE id=$1", cr["execution_id"])
+        elif t == "case_finished" and cr:
+            status = ev["status"]
+            e = await conn.fetchrow("SELECT baseline_id FROM run.executions WHERE id=$1", cr["execution_id"])
+            b = await conn.fetchrow("SELECT status, case_id FROM run.case_runs WHERE execution_id=$1 AND case_code=$2 ORDER BY id DESC LIMIT 1",
+                                    e["baseline_id"], cr["case_code"]) if e["baseline_id"] else None
+            # regressão = o MESMO teste (mesmos passos) passava na baseline e agora falha; caso alterado é falha nova
+            same_test = bool(b) and await conn.fetchval(
+                """SELECT (SELECT array_agg(action ORDER BY ord) FROM plan.steps WHERE case_id=$1) IS NOT DISTINCT FROM
+                          (SELECT array_agg(action ORDER BY ord) FROM plan.steps WHERE case_id=$2)""",
+                b["case_id"], (await conn.fetchval("SELECT case_id FROM run.case_runs WHERE id=$1", cr_id)))
+            regression = status in ("failed", "error") and bool(b) and b["status"] == "passed" and same_test
+            await conn.execute("UPDATE run.case_runs SET status=$2, finished_at=now(), duration_ms=$3, error=$4, regression=$5 WHERE id=$1",
+                               cr_id, status, ev.get("duration_ms"), ev.get("error"), regression)
+            await queue.enqueue(conn, kind="verdict", payload={"case_run_id": cr_id}, project_id=cr["project_id"],
+                                execution_id=cr["execution_id"], priority=70)
+            await _maybe_finalize(conn, cr["execution_id"])
+        elif t == "evidence" and cr:
+            await conn.execute("INSERT INTO run.evidences (case_run_id, execution_id, kind, path, size_bytes) VALUES ($1,$2,$3,$4,$5)",
+                               cr_id, cr["execution_id"], ev["kind"], ev["path"], ev.get("size_bytes"))
+        elif t == "agent_session_started" and cr:
+            code = "A-" + str(await conn.fetchval("SELECT nextval('agent.session_code_seq')"))
+            sid = await conn.fetchval("INSERT INTO agent.sessions (code, execution_id, case_run_id, machine_id, engine, provider, model, status, guardrails) "
+                                      "VALUES ($1,$2,$3,$4,$5,$6,$7,'running',$8) RETURNING id", code, cr["execution_id"], cr_id, machine_id,
+                                      ev.get("engine", "builtin"), ev.get("provider"), ev.get("model"), ev.get("guardrails", {}))
+            ev["session_id"] = sid
+        elif t == "agent_action":
+            await conn.execute("INSERT INTO agent.actions (session_id, ord, kind, payload) VALUES ($1,$2,$3,$4)",
+                               ev["session_id"], ev["ord"], ev["kind"], ev.get("payload", {}))
+            if ev.get("tokens_in") or ev.get("tokens_out"):
+                await conn.execute("UPDATE agent.sessions SET tokens_in=tokens_in+$2, tokens_out=tokens_out+$3 WHERE id=$1",
+                                   ev["session_id"], ev.get("tokens_in", 0), ev.get("tokens_out", 0))
+        elif t == "approval_request":
+            aid = await conn.fetchval("INSERT INTO agent.approvals (session_id, case_run_id, machine_id, kind, action, reason) "
+                                      "VALUES ($1,$2,$3,$4,$5,$6) RETURNING id", ev.get("session_id"), cr_id, machine_id,
+                                      ev.get("kind", "action"), ev.get("action", {}), ev.get("reason", ""))
+            if ev.get("session_id"):
+                await conn.execute("UPDATE agent.sessions SET status='waiting_human' WHERE id=$1", ev["session_id"])
+            if cr:
+                await conn.execute("UPDATE run.case_runs SET status='waiting_human' WHERE id=$1", cr_id)
+            ev["approval_id"] = aid
+        elif t == "agent_session_finished":
+            await conn.execute("UPDATE agent.sessions SET status=$2, finished_at=now() WHERE id=$1", ev["session_id"], ev.get("status", "finished"))
+        if t in ("log", "step", "case_finished", "case_started"):
+            if t == "log":
+                raw_lvl = ev.get("level", 20)
+                lvl = raw_lvl if isinstance(raw_lvl, int) else {"debug": 10, "info": 20, "warning": 30, "aviso": 30, "error": 40, "erro": 40}.get(str(raw_lvl).lower(), 20)
+            else:
+                lvl = {"failed": 40, "error": 40}.get(ev.get("status"), 20)
+            msg = ev.get("message") or f"{t} {ev.get('name') or ev.get('status') or ''}".strip()
+            await conn.execute("INSERT INTO obs.logs (level, component, execution_id, case_run_id, machine_id, message, attrs) "
+                               "VALUES ($1,$2,$3,$4,$5,$6,$7)", lvl, ev.get("component", "runner"),
+                               cr["execution_id"] if cr else None, cr_id, machine_id, msg[:2000],
+                               {k: v for k, v in ev.items() if k in ("case_code", "locator", "duration_ms")})
+    return {k: ev[k] for k in ("session_id", "approval_id") if k in ev}
+
+
+async def _maybe_finalize(conn, execution_id: int) -> None:
+    pending = await conn.fetchval("SELECT count(*) FROM run.case_runs WHERE execution_id=$1 AND status NOT IN ('passed','failed','error','skipped','blocked','aborted')",
+                                  execution_id)
+    if pending:
+        return
+    s = await conn.fetchrow(
+        """SELECT count(*) total, count(*) FILTER (WHERE status='passed') passed,
+                  count(*) FILTER (WHERE status IN ('failed','error') AND NOT regression) failed,
+                  count(*) FILTER (WHERE regression) regression, count(*) FILTER (WHERE status='blocked') blocked,
+                  count(*) FILTER (WHERE autocorrected AND status='passed') autocorrected,
+                  count(*) FILTER (WHERE status='skipped') skipped, sum(duration_ms) duration_ms
+           FROM run.case_runs WHERE execution_id=$1""", execution_id)
+    summary = {k: int(s[k] or 0) for k in s.keys()}
+    status = "passed" if summary["passed"] == summary["total"] else ("failed" if summary["passed"] == 0 else "partial")
+    await conn.execute("UPDATE run.executions SET status=$2, summary=$3, finished_at=now() WHERE id=$1 AND status NOT IN ('aborted')",
+                       execution_id, status, summary)
+    await queue.enqueue(conn, kind="report", payload={"execution_id": execution_id}, execution_id=execution_id, priority=40)
+
+
+async def write_report(execution_id: int) -> str:
+    """Relatório HTML + JUnit XML no diretório da execução (pasta relatorios)."""
+    from xml.sax.saxutils import escape
+    async with connection() as conn:
+        e = await conn.fetchrow("SELECT e.*, pl.name plan, v.label FROM run.executions e LEFT JOIN plan.plans pl ON pl.id=e.plan_id "
+                                "LEFT JOIN plan.versions v ON v.id=e.version_id WHERE e.id=$1", execution_id)
+        cases = await conn.fetch("SELECT cr.case_code, cr.status, cr.regression, cr.duration_ms, cr.error, c.title FROM run.case_runs cr "
+                                 "LEFT JOIN plan.cases c ON c.id=cr.case_id WHERE cr.execution_id=$1 ORDER BY cr.case_code", execution_id)
+    d = Path(e["root_path"]) / "relatorios"
+    d.mkdir(parents=True, exist_ok=True)
+    s = e["summary"] or {}
+    trs = "".join(f"<tr><td>{escape(c['case_code'])}</td><td>{escape(c['title'] or '')}</td><td class='{c['status']}'>"
+                  f"{'regressão' if c['regression'] else c['status']}</td><td>{(c['duration_ms'] or 0) / 1000:.1f}s</td>"
+                  f"<td>{escape(((c['error'] or {}).get('message') or '')[:300])}</td></tr>" for c in cases)
+    html = (f"<!doctype html><html lang='pt-BR'><meta charset='utf-8'><title>{e['code']}</title><style>body{{font-family:Segoe UI,Arial;margin:32px}}"
+            "td,th{padding:6px 10px;border-bottom:1px solid #ddd;text-align:left}.passed{color:#047857}.failed,.error{color:#B91C1C}</style>"
+            f"<h1>Execução {e['code']} · {escape(e['plan'] or '')} {e['label'] or ''}</h1><p>Status: <b>{e['status']}</b> · "
+            f"passou {s.get('passed', 0)} · falhou {s.get('failed', 0)} · regressão {s.get('regression', 0)} · bloqueado {s.get('blocked', 0)}</p>"
+            f"<table><tr><th>Caso</th><th>Título</th><th>Resultado</th><th>Duração</th><th>Detalhe</th></tr>{trs}</table></html>")
+    (d / "relatorio.html").write_text(html, encoding="utf-8")
+    tc = "".join(f'<testcase classname="{escape(e["plan"] or "plano")}" name="{escape(c["case_code"])}" time="{(c["duration_ms"] or 0) / 1000}">'
+                 + (f'<failure message="{escape(((c["error"] or {}).get("message") or "falha")[:300])}"/>' if c["status"] in ("failed", "error") else "")
+                 + ("<skipped/>" if c["status"] in ("skipped", "blocked") else "") + "</testcase>" for c in cases)
+    (d / "junit.xml").write_text(f'<?xml version="1.0" encoding="UTF-8"?><testsuite name="{e["code"]}" tests="{len(cases)}" '
+                                 f'failures="{s.get("failed", 0) + s.get("regression", 0)}">{tc}</testsuite>', encoding="utf-8")
+    return str(d)

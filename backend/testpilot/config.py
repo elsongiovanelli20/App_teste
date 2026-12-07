@@ -1,0 +1,56 @@
+"""Configuração do servidor. Lida de variáveis TP_* e do arquivo <data_dir>/testpilot.env gerado pelo instalador."""
+from __future__ import annotations
+
+import os
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def default_data_dir() -> Path:
+    if os.name == "nt":
+        base = Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData"))
+        # instalações anteriores (TestPilot AI 1.0) continuam usando a pasta antiga
+        new, old = base / "OrqionQortex", base / "TestPilot"
+        return old if (old / "testpilot.env").exists() and not (new / "testpilot.env").exists() else new
+    return Path(os.environ.get("TP_DATA_DIR", Path.home() / ".testpilot"))
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="TP_",
+        env_file=(str(default_data_dir() / "testpilot.env"), ".env"),
+        extra="ignore",
+    )
+
+    database_url: str = "postgresql://testpilot:testpilot@127.0.0.1:5432/testpilot"
+    db_pool_min: int = 2
+    db_pool_max: int = 20
+
+    host: str = "127.0.0.1"
+    port: int = 8470
+    data_dir: Path = default_data_dir()
+    web_dir: Path | None = None          # build do frontend; padrão: testpilot/web
+
+    jwt_secret: str = ""                 # gerado na instalação
+    access_token_minutes: int = 15
+    refresh_token_hours: int = 12
+
+    # Chave pública Ed25519 do emissor de licenças (PEM ou base64 raw). Embutida no build oficial.
+    license_public_key: str = ""
+    license_check_seconds: int = 60
+
+    runner_lease_seconds: int = 120
+    dev_mode: bool = False
+
+    @property
+    def master_key_file(self) -> Path:
+        return self.data_dir / "master.key"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    s = Settings()
+    s.data_dir.mkdir(parents=True, exist_ok=True)
+    return s

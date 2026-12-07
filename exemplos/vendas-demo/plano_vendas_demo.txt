@@ -1,0 +1,228 @@
+Plano de testes - Vendas Demo (login + Clientes, Pedidos, Agenda, Perfil)
+História: VD-100
+AC-1: Usuário entra com usuário e senha válidos e vê o menu do sistema
+AC-2: Três senhas erradas seguidas bloqueiam o usuário por 60 segundos
+AC-3: Telas internas não abrem sem login
+RN-10: Cliente precisa de CPF válido, e-mail válido e ser maior de 18 anos
+RN-11: Quantidade do pedido entre 1 e 100
+RN-12: Desconto de até 20% é aplicado sobre o total do pedido
+RN-13: Reuniões só em dias úteis, das 08:00 às 18:00
+REQ-20: A API exige autenticação e responde em menos de 500 ms
+REQ-21: Senha nova precisa de 8+ caracteres, maiúscula, número e símbolo
+
+Suíte: 1. Smoke
+CT-001 Login válido abre o sistema (AC-1)
+- tipo: smoke
+- abrir /login
+- preencher "Usuário" com "demo"
+- preencher "Senha" com "Demo@123"
+- clicar "Entrar"
+- verificar url contém "/app/clientes"
+- verificar texto "Cadastro de cliente"
+- verificar texto "Usuário Demo"
+CT-002 Todas as telas abrem pelo menu
+- tipo: smoke
+- abrir /login
+- preencher "Usuário" com "demo"
+- preencher "Senha" com "Demo@123"
+- clicar "Entrar"
+- clicar "Pedidos"
+- verificar texto "Novo pedido"
+- clicar "Agenda"
+- verificar texto "Agendar reunião"
+- clicar "Perfil"
+- verificar texto "Meu perfil"
+- clicar "Clientes"
+- verificar texto "Clientes cadastrados"
+
+Suíte: 2. Funcional
+CT-003 Cadastrar cliente com todos os campos (RN-10)
+- tipo: funcional
+- abrir /login
+- preencher "Usuário" com "demo"
+- preencher "Senha" com "Demo@123"
+- clicar "Entrar"
+- preencher "Nome completo *" com "Maria Souza"
+- preencher "CPF *" com "529.982.247-25"
+- preencher "E-mail *" com "maria.souza@exemplo.com"
+- preencher "Telefone" com "(11) 98888-7777"
+- preencher "Data de nascimento *" com "1990-05-10"
+- selecionar "Estado *" opção "SP"
+- marcar "Feminino"
+- marcar "Receber novidades por e-mail"
+- preencher "Observações (máx. 200)" com "Cliente criada pelo teste automatizado"
+- clicar "Salvar cliente"
+- verificar texto "cadastrado com sucesso"
+- verificar texto "529.982.247-25"
+CT-004 Atualizar preferências do perfil
+- tipo: funcional
+- abrir /login
+- preencher "Usuário" com "demo"
+- preencher "Senha" com "Demo@123"
+- clicar "Entrar"
+- clicar "Perfil"
+- selecionar "Tema" opção "Escuro"
+- marcar "English"
+- marcar "SMS"
+- desmarcar "E-mail"
+- clicar "Salvar perfil"
+- verificar texto "Perfil atualizado"
+
+Suíte: 3. Validação de campos
+CT-005 Cadastro de cliente rejeita dados inválidos (RN-10)
+- tipo: negativo
+- abrir /login
+- preencher "Usuário" com "demo"
+- preencher "Senha" com "Demo@123"
+- clicar "Entrar"
+- preencher "Nome completo *" com "Jo"
+- preencher "CPF *" com "111.111.111-11"
+- preencher "E-mail *" com "email-invalido"
+- preencher "Data de nascimento *" com "2015-03-01"
+- clicar "Salvar cliente"
+- verificar texto "Corrija os campos destacados"
+- verificar texto "Informe o nome completo"
+- verificar texto "CPF inválido"
+- verificar texto "E-mail inválido"
+- verificar texto "maior de 18 anos"
+- verificar texto "Selecione o estado"
+CT-006 Senha nova fraca é recusada (REQ-21)
+- tipo: negativo
+- abrir /login
+- preencher "Usuário" com "demo"
+- preencher "Senha" com "Demo@123"
+- clicar "Entrar"
+- clicar "Perfil"
+- preencher "Senha atual" com "Demo@123"
+- preencher "Nova senha (8+, maiúscula, número e símbolo)" com "abc123"
+- preencher "Confirmar nova senha" com "abc1234"
+- clicar "Salvar perfil"
+- verificar texto "Senha fraca"
+- verificar texto "As senhas não conferem"
+
+Suíte: 4. Valor-limite
+CT-007 Quantidade fora da faixa 1 a 100 (RN-11)
+- tipo: limite
+- abrir /login
+- preencher "Usuário" com "demo"
+- preencher "Senha" com "Demo@123"
+- clicar "Entrar"
+- clicar "Pedidos"
+- preencher "Quantidade (1 a 100) *" com "101"
+- preencher "Data de entrega *" com "2030-01-10"
+- clicar "Registrar pedido"
+- verificar texto "Quantidade deve estar entre 1 e 100"
+CT-008 Reunião fora do horário comercial (RN-13)
+- tipo: limite
+- abrir /login
+- preencher "Usuário" com "demo"
+- preencher "Senha" com "Demo@123"
+- clicar "Entrar"
+- clicar "Agenda"
+- preencher "Título *" com "Revisão de contrato"
+- preencher "Data *" com "2030-01-08"
+- preencher "Hora *" com "18:30"
+- marcar "Ana"
+- clicar "Agendar"
+- verificar texto "Fora do horário comercial"
+
+Suíte: 5. Regra de negócio
+CT-009 Desconto de 15% aplicado no total do pedido (RN-12)
+- tipo: regra de negócio
+- abrir /login
+- preencher "Usuário" com "demo"
+- preencher "Senha" com "Demo@123"
+- clicar "Entrar"
+- clicar "Pedidos"
+- selecionar "Produto *" opção "Mouse sem fio"
+- preencher "Quantidade (1 a 100) *" com "2"
+- preencher "Desconto: 0%" com "15"
+- verificar texto "R$ 204,00"
+CT-010 Simulação de pedido pela API com 5% de desconto (RN-12)
+- tipo: regra de negócio
+- api POST /api/login {"usuario": "demo", "senha": "Demo@123"} => 200 contém "token"
+- api GET /api/pedidos/simular?produto=MS-02&quantidade=2&desconto=5 => 200 contém "228.0"
+
+Suíte: 6. Segurança
+CT-011 Tela interna sem login volta para o login (AC-3)
+- tipo: segurança
+- abrir /app/pedidos
+- verificar url contém "/login"
+- verificar texto "Entrar"
+- verificar ausente "Novo pedido"
+CT-012 Três senhas erradas bloqueiam o usuário (AC-2)
+- tipo: segurança
+- api POST /api/teste/desbloquear/bloqueio => 200 contém "desbloqueado"
+- api POST /api/login {"usuario": "bloqueio", "senha": "errada-1"} => 401 contém "inválidos"
+- api POST /api/login {"usuario": "bloqueio", "senha": "errada-2"} => 401 contém "inválidos"
+- api POST /api/login {"usuario": "bloqueio", "senha": "errada-3"} => 423 contém "bloqueado"
+- api POST /api/login {"usuario": "bloqueio", "senha": "Bloq@123"} => 423 contém "bloqueado"
+CT-013 API recusa acesso sem token (REQ-20)
+- tipo: segurança
+- api GET /api/clientes => 401 contém "não autenticado"
+
+Suíte: 7. API
+CT-014 Login e cadastro de cliente pela API (REQ-20)
+- tipo: api
+- api POST /api/login {"usuario": "demo", "senha": "Demo@123"} => 200 contém "token"
+- api POST /api/clientes {"nome": "Carlos Lima", "cpf": "153.509.460-56", "email": "carlos@exemplo.com", "nascimento": "1985-02-20", "uf": "RJ"} => 201 contém "Carlos Lima"
+- api GET /api/clientes => 200 contém "153.509.460-56"
+- api POST /api/clientes {"nome": "X", "cpf": "123", "email": "x", "nascimento": "2020-01-01", "uf": "ZZ"} => 422 contém "CPF inválido"
+
+Suíte: 8. Ponta a ponta
+CT-015 Cliente, pedido e reunião de entrega no mesmo fluxo
+- tipo: e2e
+- abrir /login
+- preencher "Usuário" com "demo"
+- preencher "Senha" com "Demo@123"
+- clicar "Entrar"
+- preencher "Nome completo *" com "Empresa Fluxo Completo"
+- preencher "CPF *" com "390.533.447-05"
+- preencher "E-mail *" com "compras@fluxo.com.br"
+- preencher "Data de nascimento *" com "1980-07-15"
+- selecionar "Estado *" opção "MG"
+- clicar "Salvar cliente"
+- verificar texto "cadastrado com sucesso"
+- clicar "Pedidos"
+- selecionar "Cliente *" opção "Empresa Fluxo Completo"
+- selecionar "Produto *" opção "Monitor 27"
+- preencher "Quantidade (1 a 100) *" com "3"
+- marcar "Cartão de crédito"
+- selecionar "Parcelas (cartão)" opção "6x"
+- preencher "Data de entrega *" com "2030-02-05"
+- marcar "Entrega urgente"
+- clicar "Registrar pedido"
+- verificar texto "registrado"
+- verificar texto "R$ 4.950,00"
+- clicar "Agenda"
+- preencher "Título *" com "Entrega Empresa Fluxo"
+- preencher "Data *" com "2030-02-05"
+- preencher "Hora *" com "09:30"
+- selecionar "Duração" opção "60 min"
+- selecionar "Sala *" opção "Auditório"
+- marcar "Bruno"
+- marcar "Carla"
+- clicar "Agendar"
+- verificar texto "agendada"
+- verificar texto "Bruno, Carla"
+- clicar "Sair"
+- verificar url contém "/login"
+
+Suíte: 9. Desempenho
+CT-016 API responde dentro do limite (REQ-20)
+- tipo: desempenho
+- api GET /api/health => 200 contém "ok" em até 500 ms
+- api POST /api/login {"usuario": "demo", "senha": "Demo@123"} => 200 contém "token" em até 500 ms
+- api GET /api/clientes => 200 em até 500 ms
+- api GET /api/pedidos/simular?produto=NB-14&quantidade=10&desconto=0 => 200 contém "42000.0" em até 500 ms
+
+Suíte: 10. Exploratório com agente de IA
+CT-017 Conferir a agenda como um usuário faria
+- modo: agent
+- tipo: exploratório
+- Abra a página "/login"
+- Preencha "Usuário" com "demo"
+- Preencha "Senha" com "Demo@123"
+- Clique em "Entrar"
+- Clique em "Agenda"
+- Verifique que aparece "Horário comercial"

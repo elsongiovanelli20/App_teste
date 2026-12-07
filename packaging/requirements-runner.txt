@@ -1,0 +1,13 @@
+httpx
+psutil
+pytest
+playwright
+mcp
+pywinauto
+pillow
+numpy
+opencv-python-headless
+rapidocr-onnxruntime
+colorama
+pywin32
+comtypes

@@ -1,0 +1,274 @@
+import { useEffect, useState } from "react";
+import { api, fmtDate, fmtDay } from "../api";
+import { Card, Chip, ExportButtons, Kpi, Modal, Page, Status, useAction, useApp, useCap } from "../ui";
+
+function JsonGroup({ title, k, value, onSave, fields }: { title: string; k: string; value: any; onSave: (k: string, v: any) => void; fields: [string, string, string][] }) {
+  const [v, setV] = useState<any>(value ?? {});
+  useEffect(() => setV(value ?? {}), [value]);
+  return <Card title={title}><div className="stack">
+    {fields.map(([f, label, type]) => type === "bool"
+      ? <label key={f} className="inline" style={{ justifyContent: "space-between", fontSize: 13 }}>{label}<input type="checkbox" checked={!!v[f]} onChange={e => setV({ ...v, [f]: e.target.checked })} /></label>
+      : <label key={f} className="f">{label}<input className={type === "mono" ? "mono" : ""} type={type === "num" ? "number" : "text"} value={v[f] ?? ""}
+        onChange={e => setV({ ...v, [f]: type === "num" ? Number(e.target.value) : e.target.value })} /></label>)}
+    <button className="btn p" style={{ alignSelf: "flex-start" }} onClick={() => onSave(k, v)}>Salvar</button></div></Card>;
+}
+
+export function SettingsPage({ section = "geral" }: { section?: string }) {
+  const { can } = useApp();
+  const { busy, run } = useAction();
+  const st = useCap("settings.get");
+  const ai = useCap("ai.providers_list");
+  const sec = useCap<any[]>(can("settings.manage") ? "secrets.list" : null);
+  const ms = useCap<any[]>("machines.list");
+  const [test, setTest] = useState<any>(null);
+  const [secret, setSecret] = useState({ ref: "cofre://", value: "" });
+  const [enroll, setEnroll] = useState<any>(null);
+  const [newM, setNewM] = useState({ code: "WRK-01", hostname: "", kind: "web", max_slots: 2 });
+  const save = async (key: string, value: any) => { await run(() => api.cap("settings.set", { key, value }), "Configuração salva"); st.reload(); };
+  const s = st.data ?? {};
+  const titles: Record<string, [string, string]> = {
+    geral: ["Geral e diretórios", "Onde o app grava fontes, código, logs, evidências e relatórios, e como as execuções se comportam."],
+    ia: ["Motor de IA", "Qual IA faz cada tarefa (local, nuvem ou as duas) e o que pode sair da sua rede."],
+    maquinas: ["Máquinas de execução", "Computadores que rodam os testes (runners): cadastro, token e instalação."],
+    cofre: ["Cofre de segredos", "Senhas, tokens e chaves usados pelos testes e integrações. Os valores nunca voltam pela API."],
+  };
+  const [title, sub] = titles[section] ?? titles.geral;
+  return <Page kicker="Parametrização" title={title}>
+    <p className="sub" style={{ marginTop: -8 }}>{sub}</p>
+    {section === "geral" && <div className="row">
+      <div className="stack" style={{ flex: "3 1 520px" }}>
+        <Card title="Diretório raiz">
+          <p className="sub" style={{ marginTop: 0 }}>O app cria e mantém a estrutura de pastas para fontes, mapeamento, planos, código, logs, prints de evidência e relatórios.</p>
+          <JsonGroup title="Caminhos" k="paths" value={s.paths} onSave={save} fields={[["root", "Caminho raiz (local ou compartilhamento de rede)", "mono"], ["execution_dir_pattern", "Padrão da pasta de execução", "mono"]]} />
+          <div className="inline" style={{ marginTop: 10 }}><button className="btn" disabled={busy} onClick={async () => setTest(await run(() => api.cap("settings.test_root")))}>Testar gravação</button>
+            {test && <span className={`chip ${test.ok ? "ok" : "bad"}`}>{test.ok ? `Gravação ok · ${test.free_gb} GB livres · conta ${test.account}` : test.error}</span>}</div>
+          <pre className="term" style={{ marginTop: 12 }}>{`${s.paths?.root ?? "C:\\TestPilot"}\\
+└─ {projeto}\\
+   ├─ fontes\\            documentos, vídeos, prints enviados
+   ├─ repositorio-git\\   clone somente leitura + análises
+   ├─ mapeamento\\        objetos, âncoras OCR, capturas
+   ├─ planos\\ · codigo\\{plano}\\v{n}\\   scripts Python gerados
+   └─ execucoes\\{data}_{execucao}\\
+      ├─ logs\\  ├─ evidencias\\{caso}\\  └─ relatorios\\`}</pre>
+        </Card>
+      </div>
+      <div className="stack" style={{ flex: "2 1 340px" }}>
+        <JsonGroup title="Evidências" k="evidence" value={s.evidence} onSave={save} fields={[["screenshot_every_step", "Print a cada passo", "bool"], ["video", "Gravar vídeo", "bool"], ["visual_diff", "Diff visual com o build anterior", "bool"],
+          ["mask_sensitive", "Mascarar dados sensíveis nos prints", "bool"], ["retention_days", "Manter evidências por (dias)", "num"]]} />
+        <JsonGroup title="Execução" k="execution" value={s.execution} onSave={save} fields={[["parallel", "Execuções em paralelo", "num"], ["step_timeout_s", "Tempo limite por passo (s)", "num"], ["retries", "Tentativas antes de falhar", "num"]]} />
+      </div>
+    </div>}
+    {section === "ia" && <div className="stack">
+        <Card title="Motor de IA" actions={<span className="sub">Local, nuvem ou os dois · uma IA por tarefa</span>}>
+          <div className="grid g3">{(ai.data?.providers ?? []).map((p: any) => <div key={p.code} className="card pad stack" style={{ borderColor: p.enabled ? "var(--accent)" : undefined }}>
+            <b>{p.display}</b><span className="sub" style={{ margin: 0 }}>{p.is_cloud ? "nuvem" : "local"} · {p.secret_ref ?? "sem chave"}</span>
+            <span className="mono" style={{ fontSize: 11, wordBreak: "break-all" }}>{p.base_url ?? "—"}</span>
+            <span className="inline"><Status s={p.enabled ? "active" : "disabled"} label={p.enabled ? "Ligado" : "Desligado"} />
+              {p.code !== "heuristico" && <button className="btn sm" onClick={async () => {
+                const base = prompt("Endpoint", p.base_url ?? ""); if (base === null) return;
+                const model = prompt("Modelos (separados por vírgula)", (p.models ?? []).join(",")) ?? "";
+                const ref = p.is_cloud || p.vendor !== "openai_compatible" ? prompt("Referência da chave no cofre (ex.: cofre://ia/openai)", p.secret_ref ?? "") : null;
+                await run(() => api.cap("ai.provider_set", { code: p.code, enabled: !p.enabled || !!base, base_url: base, models: model.split(",").map(x => x.trim()).filter(Boolean), secret_ref: ref || null }), "Provedor atualizado"); ai.reload();
+              }}>Configurar</button>}</span></div>)}</div>
+          <table style={{ marginTop: 12 }}><thead><tr><th>Tarefa</th><th>Provedor e modelo</th><th>Se falhar, usar</th></tr></thead><tbody>
+            {(ai.data?.routes ?? []).map((r: any) => <tr key={r.task}><td>{({ ingest: "Leitura de documentos e vídeos", mapping_vision: "Mapeamento visual e OCR", code_analysis: "Análise do código-fonte", plan: "Estruturação do plano", codegen: "Geração do código Python", agent: "Agentes de execução", diagnosis: "Diagnóstico de falhas", verdict: "Parecer de aceitação" } as any)[r.task]}</td>
+              <td><select value={r.provider} onChange={async e => { const model = prompt("Modelo", r.model ?? "") ?? ""; await run(() => api.cap("ai.route_set", { task: r.task, provider: e.target.value, model: model || null, fallback: r.fallback, fallback_model: r.fallback_model }), "Rota salva"); ai.reload(); }}>
+                {(ai.data?.providers ?? []).map((p: any) => <option key={p.code} value={p.code}>{p.display}</option>)}</select>{r.model && <span className="mono sub"> {r.model}</span>}</td>
+              <td><select value={r.fallback ?? ""} onChange={async e => { await run(() => api.cap("ai.route_set", { task: r.task, provider: r.provider, model: r.model, fallback: e.target.value || null }), "Reserva salva"); ai.reload(); }}>
+                <option value="">nenhum (usa o heurístico)</option>{(ai.data?.providers ?? []).map((p: any) => <option key={p.code} value={p.code}>{p.display}</option>)}</select></td></tr>)}</tbody></table>
+          <div style={{ marginTop: 12 }}><JsonGroup title="Política de dados" k="ai_policy" value={s.ai_policy} onSave={save} fields={[["allow_cloud", "Permitir envio a provedores de nuvem", "bool"], ["mask_pii", "Mascarar CPF, CNPJ, valores e e-mails antes de enviar", "bool"],
+            ["confidential_local_only", "Fontes confidenciais: só modelo local", "bool"], ["monthly_budget_cents", "Limite de gasto mensal (centavos)", "num"], ["log_calls", "Registrar cada chamada", "bool"]]} /></div>
+        </Card>
+    </div>}
+    {section === "cofre" && (can("settings.manage") ? <div style={{ maxWidth: 640 }}>
+        {can("settings.manage") && <Card title="Cofre de segredos">
+          <p className="sub" style={{ marginTop: 0 }}>AES-256-GCM com chave protegida pelo Windows (DPAPI). Os valores nunca voltam pela API.</p>
+          <div className="stack"><input className="mono" value={secret.ref} onChange={e => setSecret({ ...secret, ref: e.target.value })} aria-label="Referência" />
+            <input type="password" value={secret.value} onChange={e => setSecret({ ...secret, value: e.target.value })} placeholder="valor" aria-label="Valor" />
+            <button className="btn" disabled={!secret.value || secret.ref.length < 10} onClick={async () => { await run(() => api.cap("secrets.put", secret), "Segredo gravado"); setSecret({ ref: "cofre://", value: "" }); sec.reload(); }}>Gravar no cofre</button>
+            {(sec.data ?? []).map(x => <div key={x.id} className="inline" style={{ justifyContent: "space-between" }}><span className="mono">{x.ref}</span><span className="sub">{fmtDate(x.rotated_at ?? x.created_at)}</span></div>)}</div>
+        </Card>}
+    </div> : <div className="msg info">Seu perfil não pode gerenciar o cofre.</div>)}
+    {section === "maquinas" && (can("machines.manage") ? <div className="row">
+      <Card title="Máquinas cadastradas" style={{ flex: "2 1 480px" }}>
+        <table><thead><tr><th>Código</th><th>Computador</th><th>Tipo</th><th>Vagas</th><th>Situação</th><th>Último sinal</th></tr></thead><tbody>
+          {(ms.data ?? []).map(m => <tr key={m.id}><td className="mono">{m.code}</td><td>{m.hostname}</td><td>{m.kind}</td><td>{m.max_slots}</td><td><Status s={m.status} /></td><td>{fmtDate(m.last_heartbeat_at)}</td></tr>)}
+          {!ms.data?.length && <tr><td colSpan={6} className="empty">Nenhuma máquina. Cadastre ao lado e instale o runner nela.</td></tr>}</tbody></table>
+      </Card>
+      <Card title="Cadastrar máquina" style={{ flex: "1 1 320px" }}>
+        <div className="stack">
+          <label className="f">Código<input value={newM.code} onChange={e => setNewM({ ...newM, code: e.target.value.toUpperCase() })} /></label>
+          <label className="f">Nome do computador<input value={newM.hostname} onChange={e => setNewM({ ...newM, hostname: e.target.value })} placeholder="ex.: QA-NOTE-01" /></label>
+          <label className="f">Tipo<select value={newM.kind} onChange={e => setNewM({ ...newM, kind: e.target.value })}>
+            <option value="web">Web (navegador)</option><option value="desktop">Desktop Windows</option><option value="mixed">Web e desktop</option></select></label>
+          <label className="f">Testes em paralelo<input type="number" min={1} max={16} value={newM.max_slots} onChange={e => setNewM({ ...newM, max_slots: Number(e.target.value) })} /></label>
+          <button className="btn p" disabled={!newM.hostname || busy} onClick={async () => { const r = await run(() => api.cap("machines.enroll", newM)); if (r) { setEnroll(r); ms.reload(); } }}>Cadastrar e gerar token</button>
+        </div>
+      </Card>
+    </div> : <div className="msg info">Seu perfil não pode gerenciar máquinas.</div>)}
+    {enroll && <Modal title={`Instalar o runner · ${enroll.code}`} onClose={() => setEnroll(null)}>
+      <p>Copie agora: o token não será exibido de novo. Na máquina de execução, abra o PowerShell como administrador e rode:</p>
+      <div className="term" style={{ whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{`${enroll.install_cmd} -Server ${location.origin}`}</div>
+      <p className="sub">Ou rode o instalador e marque "Runner": ele pede o endereço do servidor e este token.</p>
+      <button className="btn" onClick={() => navigator.clipboard?.writeText(enroll.runner_token)}>Copiar só o token</button></Modal>}
+  </Page>;
+}
+
+export function UsersPage() {
+  const { can, me } = useApp();
+  const { busy, run } = useAction();
+  const users = useCap<any[]>(can("users.manage") ? "users.list" : null);
+  const roles = useCap<any[]>(can("users.manage") ? "roles.list" : null);
+  const audit = useCap<any[]>(can("audit.read") ? "audit.list" : null, { limit: 60 });
+  const pol = useCap(can("users.manage") ? "security.policies_get" : null);
+  const toks = useCap<any[]>("api_tokens.list");
+  const [nu, setNu] = useState<any>(null);
+  const [chain, setChain] = useState<any>(null);
+  const [newTok, setNewTok] = useState<string | null>(null);
+  const [mfa, setMfa] = useState<any>(null);
+  const [code, setCode] = useState("");
+  const perms = Array.from(new Set((roles.data ?? []).flatMap(r => r.permissions))).sort();
+  return <Page kicker="Administração" title="Usuários, perfis e auditoria" actions={<>{can("users.manage") && <button className="btn p" onClick={() => setNu({ email: "", display_name: "", roles: ["analyst"], password: "" })}>+ Novo usuário</button>}</>}>
+    <div className="row">
+      {can("users.manage") && <Card title="Usuários" style={{ flex: "3 1 520px" }}>
+        <div className="scroll"><table><thead><tr><th>Nome</th><th>Perfis</th><th>Login</th><th>MFA</th><th>Último acesso</th><th></th></tr></thead><tbody>
+          {(users.data ?? []).map(u => <tr key={u.id}><td><b>{u.display_name}</b><div className="sub" style={{ margin: 0 }}>{u.email}</div></td>
+            <td>{u.roles.map((r: string) => <Chip key={r} kind="info">{r}</Chip>)}</td><td>{u.auth_provider}</td><td><Status s={u.mfa_enabled ? "active" : "pending"} label={u.mfa_enabled ? "ativo" : "pendente"} /></td>
+            <td>{fmtDate(u.last_login_at)}</td><td className="inline">
+              <select aria-label="Perfil" value={u.roles[0] ?? ""} onChange={async e => { await run(() => api.cap("users.set_roles", { user_id: u.id, roles: [e.target.value] }), "Perfil alterado"); users.reload(); }} style={{ width: 120 }}>
+                {(roles.data ?? []).map(r => <option key={r.code} value={r.code}>{r.name}</option>)}</select>
+              <button className="btn sm" onClick={async () => { await run(() => api.cap("users.set_status", { user_id: u.id, status: u.status === "active" ? "disabled" : "active" })); users.reload(); }}>{u.status === "active" ? "Desativar" : "Ativar"}</button></td></tr>)}</tbody></table></div>
+      </Card>}
+      <div className="stack" style={{ flex: "2 1 340px" }}>
+        <Card title="Minha conta">
+          <div className="stack"><div>{me.display_name} · {me.email}</div>
+            {!me.mfa_enabled && !mfa && <button className="btn" onClick={async () => setMfa(await run(() => api.cap("auth.mfa_setup")))}>Ativar verificação em duas etapas</button>}
+            {mfa && <><div className="sub">Adicione no app autenticador (Microsoft/Google Authenticator, FreeOTP) a chave:</div><div className="mono">{mfa.secret}</div>
+              <div className="inline"><input value={code} onChange={e => setCode(e.target.value)} placeholder="código de 6 dígitos" style={{ width: 180 }} aria-label="Código" />
+                <button className="btn p" onClick={async () => { const r = await run(() => api.cap("auth.mfa_enable", { code }), "MFA ativado"); if (r) setMfa(null); }}>Confirmar</button></div></>}
+            {me.mfa_enabled && <Chip kind="ok">MFA ativo</Chip>}
+          </div>
+        </Card>
+        <Card title="Tokens de API (MCP e CI/CD)" actions={<button className="btn sm" onClick={async () => { const n = prompt("Nome do token (ex.: Claude Desktop, Jenkins)"); if (n) { const r = await run(() => api.cap("api_tokens.create", { name: n })); if (r) { setNewTok(r.token); toks.reload(); } } }}>+ Token</button>}>
+          <div className="stack">{(toks.data ?? []).map(t => <div key={t.id} className="inline" style={{ justifyContent: "space-between" }}><span>{t.name} <span className="mono sub">{t.prefix}…</span></span>
+            {t.revoked_at ? <Chip>revogado</Chip> : <button className="btn sm danger" onClick={async () => { await run(() => api.cap("api_tokens.revoke", { token_id: t.id }), "Revogado"); toks.reload(); }}>Revogar</button>}</div>)}
+            <div className="sub">Endpoint MCP: <span className="mono">{location.origin}/mcp/</span> com o header <span className="mono">Authorization: Bearer tpk_…</span></div></div>
+        </Card>
+        {pol.data && <Card title="Políticas de segurança"><div className="stack" style={{ fontSize: 13 }}>
+          {[["mfa_required", "MFA obrigatório"], ["session_idle_minutes", "Sessão expira sem uso (min)"], ["lockout_attempts", "Bloqueio após tentativas"], ["lockout_minutes", "Tempo de bloqueio (min)"], ["password_min_length", "Tamanho mínimo da senha"]].map(([k, l]) =>
+            <div key={k} className="inline" style={{ justifyContent: "space-between" }}><span>{l}</span>{typeof pol.data[k] === "boolean"
+              ? <input type="checkbox" checked={pol.data[k]} onChange={async e => { await run(() => api.cap("security.policies_set", { policies: { [k]: e.target.checked } }), "Política salva"); pol.reload(); }} />
+              : <input type="number" style={{ width: 80 }} defaultValue={pol.data[k]} onBlur={async e => { await run(() => api.cap("security.policies_set", { policies: { [k]: Number(e.target.value) } }), "Política salva"); pol.reload(); }} />}</div>)}</div></Card>}
+      </div>
+    </div>
+    {can("users.manage") && roles.data && <Card title="Permissões por perfil"><div className="scroll"><table><thead><tr><th>Permissão</th>{roles.data.map(r => <th key={r.code}>{r.name}</th>)}</tr></thead><tbody>
+      {perms.map(p => <tr key={p}><td className="mono">{p}</td>{roles.data!.map(r => <td key={r.code} style={{ textAlign: "center", color: r.permissions.includes(p) ? "var(--ok)" : "#94A3B8", fontWeight: 700 }}>{r.permissions.includes(p) ? "✓" : "—"}</td>)}</tr>)}</tbody></table></div></Card>}
+    {can("audit.read") && <Card title="Trilha de auditoria" actions={<span className="inline"><ExportButtons kind="audit" compact />{chain && <Chip kind={chain.ok ? "ok" : "bad"}>{chain.ok ? `íntegra · ${chain.checked} registros` : `quebrada: ${chain.reason}`}</Chip>}
+      <button className="btn sm" disabled={busy} onClick={async () => setChain(await run(() => api.cap("audit.verify_chain")))}>Verificar integridade</button></span>}>
+      <div className="scroll"><table><thead><tr><th>Quando</th><th>Quem</th><th>Ação</th><th>Detalhe</th><th>IP</th></tr></thead><tbody>
+        {(audit.data ?? []).map(a => <tr key={a.id}><td className="mono">{fmtDate(a.ts)}</td><td>{a.actor_kind} {a.actor_id}</td><td className="mono">{a.action}</td>
+          <td className="mono" style={{ fontSize: 11, maxWidth: 420, overflow: "hidden", textOverflow: "ellipsis" }}>{JSON.stringify(a.details)}</td><td className="mono">{a.ip ?? "—"}</td></tr>)}</tbody></table></div></Card>}
+    {nu && <Modal title="Novo usuário" onClose={() => setNu(null)}>
+      <label className="f">Nome<input value={nu.display_name} onChange={e => setNu({ ...nu, display_name: e.target.value })} /></label>
+      <label className="f">E-mail<input type="email" value={nu.email} onChange={e => setNu({ ...nu, email: e.target.value })} /></label>
+      <label className="f">Perfil<select value={nu.roles[0]} onChange={e => setNu({ ...nu, roles: [e.target.value] })}>{(roles.data ?? []).map(r => <option key={r.code} value={r.code}>{r.name}</option>)}</select></label>
+      <label className="f">Senha inicial<input type="password" value={nu.password} onChange={e => setNu({ ...nu, password: e.target.value })} /></label>
+      <button className="btn p" disabled={busy} onClick={async () => { const r = await run(() => api.cap("users.create", nu), "Usuário criado"); if (r) { setNu(null); users.reload(); } }}>Criar</button></Modal>}
+    {newTok && <Modal title="Token criado" onClose={() => setNewTok(null)}><p>Copie agora; ele não será exibido de novo.</p><div className="term">{newTok}</div></Modal>}
+  </Page>;
+}
+
+export function LicensePage() {
+  const { can, refreshLicense } = useApp();
+  const { busy, run } = useAction();
+  const st = useCap("license.status");
+  const hist = useCap<any[]>(can("license.manage") ? "license.history" : null);
+  const [token, setToken] = useState("");
+  const l = st.data;
+  if (!l) return <div className="empty">Carregando…</div>;
+  const total = l.valid_from && l.valid_until ? (new Date(l.valid_until).getTime() - new Date(l.valid_from).getTime()) / 864e5 : 365;
+  return <Page kicker="Administração" title="Licença" actions={<Status s={l.status} label={`${l.status === "active" ? "Ativa" : l.status} · ${l.days_left} dias restantes`} />}>
+    <div className="row">
+      <Card style={{ flex: "2 1 520px" }} title={l.edition ?? "Licença"}>
+        <div className="stack">
+          <div className="inline" style={{ justifyContent: "space-between" }}><span>{l.customer}</span><span><span className="lbl">Válida até </span><b>{fmtDay(l.valid_until)}</b></span></div>
+          <div className="trk" style={{ height: 10 }}><i style={{ height: 10, width: `${Math.min(100, (100 * l.days_left) / Math.max(total, 1))}%` }} /></div>
+          <div className="grid g4">{Object.entries(l.limits ?? {}).map(([k, v]) => <Kpi key={k} label={({ max_users: "Usuários", max_agents: "Agentes simultâneos", max_projects: "Projetos", max_machines: "Máquinas" } as any)[k] ?? k} value={String(v)} />)}</div>
+          <div><div className="lbl" style={{ marginBottom: 6 }}>Módulos</div><div className="inline">{Object.entries(l.all_modules ?? {}).map(([k, d]) => <Chip key={k} kind={l.modules.includes(k) ? "info" : "nt"}>{String(d)}{l.modules.includes(k) ? "" : " (não contratado)"}</Chip>)}</div></div>
+          <div className="grid g2"><div><div className="lbl">Chave atual</div><span className="mono">…{l.key_suffix}</span></div><div><div className="lbl">Código da instalação</div><span className="mono">{l.installation_code}</span></div></div>
+        </div>
+      </Card>
+      {can("license.manage") && <Card title="Renovar ou ampliar" style={{ flex: "1 1 320px" }}>
+        <div className="stack"><textarea rows={4} className="mono" value={token} onChange={e => setToken(e.target.value)} placeholder="TP1.…" aria-label="Nova chave" />
+          <label className="btn">Importar .lic<input type="file" accept=".lic,.txt" className="sr" onChange={async e => { const f = e.target.files?.[0]; if (f) setToken(await f.text()); }} /></label>
+          <button className="btn p" disabled={busy || !token} onClick={async () => { const r = await run(() => api.cap("license.install", { token }), "Licença aplicada"); if (r) { setToken(""); st.reload(); hist.reload(); refreshLicense(); } }}>Aplicar chave</button>
+          <p className="sub">Avisos: 60 dias (e-mail aos administradores) · 30 dias (faixa para todos) · 7 dias (aviso diário) · vencida: bloqueio total.</p></div>
+      </Card>}
+    </div>
+    {hist.data && <Card title="Histórico de chaves"><table><thead><tr><th>Instalada em</th><th>Nº</th><th>Cliente</th><th>Validade</th><th>Módulos</th><th>Chave</th></tr></thead><tbody>
+      {hist.data.map(h => <tr key={h.license_id}><td>{fmtDate(h.installed_at)}</td><td>{h.seq}</td><td>{h.customer}</td><td>{fmtDay(h.valid_from)} a {fmtDay(h.valid_until)}</td><td>{h.modules.length}</td><td className="mono">…{h.key_suffix}</td></tr>)}</tbody></table></Card>}
+  </Page>;
+}
+
+export function ObservabilityPage() {
+  const { has } = useApp();
+  const [hours, setHours] = useState(24);
+  const h = useCap(has("observability") ? "obs.health" : null, {}, { poll: 15000 });
+  const s = useCap(has("observability") ? "obs.summary" : null, { hours }, { poll: 15000, deps: [hours] });
+  const al = useCap<any[]>(has("observability") ? "obs.alerts" : null, {}, { poll: 15000 });
+  const fl = useCap<any[]>(has("observability") ? "obs.flaky" : null, {});
+  const [lvl, setLvl] = useState(20);
+  const [q, setQ] = useState("");
+  const lg = useCap<any[]>(has("observability") ? "obs.logs" : null, { min_level: lvl, contains: q || null, limit: 150 }, { poll: 10000, deps: [lvl, q] });
+  if (!has("observability")) return <Page title="Observabilidade"><div className="msg warn">Módulo “Observabilidade” não liberado na licença.</div></Page>;
+  const hd = h.data, sd = s.data;
+  const days = Math.max(1, Math.ceil(hours / 24));
+  const ef = { last_days: days };
+  const max = Math.max(1, ...(sd?.hourly ?? []).map((x: any) => x.passed + x.failed));
+  const tile = (ok: boolean, title: string, detail: string) => <div className="card pad stack" style={ok ? undefined : { borderColor: "#FCD34D", background: "#FFFBEB" }}>
+    <Status s={ok ? "ok" : "open"} label={ok ? "✓ Operando" : "! Atenção"} /><b>{title}</b><span className="sub" style={{ margin: 0 }}>{detail}</span></div>;
+  return <Page kicker="Administração" title="Observabilidade" sub="Saúde da plataforma, execuções, uso de IA, alertas e logs."
+    actions={<div className="inline">{[1, 24, 168, 720].map(x => <button key={x} className={`btn sm ${hours === x ? "p" : ""}`} onClick={() => setHours(x)}>{x === 1 ? "1 h" : x === 24 ? "24 h" : x === 168 ? "7 dias" : "30 dias"}</button>)}
+      <a className="btn sm" href="#/relatorios">Relatórios com filtros</a></div>}>
+    {hd && <section className="grid g5">
+      {tile(hd.database.ok, "Banco de dados", `PostgreSQL · ${hd.database.size}`)}
+      {tile((hd.queue.dead_24h ?? 0) === 0, "Fila de trabalhos", `${hd.queue.ready} aguardando · ${hd.queue.leased} em execução · ${hd.queue.dead_24h ?? 0} falhas definitivas`)}
+      {tile(hd.machines.online === hd.machines.total, "Máquinas", `${hd.machines.online} de ${hd.machines.total} online`)}
+      {tile((hd.root_dir.free_gb ?? 999) > 20, "Diretório raiz", `${hd.root_dir.path} · ${hd.root_dir.free_gb ?? "?"} GB livres`)}
+      {tile(hd.license.status === "active" && hd.license.days_left > 30, "Licença", `${hd.license.days_left} dias · ${hd.license.limits?.max_users ?? "?"} usuários`)}
+      {(hd.ai ?? []).map((a: any) => tile(a.errors === 0, `IA · ${a.provider}`, `${a.calls} chamadas · p95 ${Math.round(a.p95_ms ?? 0)} ms · ${a.errors} erros`))}
+    </section>}
+    <div className="inline" style={{ justifyContent: "space-between" }}><h2>Indicadores do período</h2>
+      <span className="inline"><span className="sub" style={{ margin: 0 }}>Execuções</span><ExportButtons kind="executions" filters={ef} compact />
+        <span className="sub" style={{ margin: 0 }}>Telemetria</span><ExportButtons kind="machine_metrics" filters={ef} compact />
+        <span className="sub" style={{ margin: 0 }}>Uso de IA</span><ExportButtons kind="ai_calls" filters={ef} compact /></span></div>
+    {sd && <section className="grid g5">
+      <Kpi label="Execuções" value={sd.executions} /><Kpi label="Casos" value={sd.cases} />
+      <Kpi label="Taxa de sucesso" value={sd.success_rate != null ? `${(sd.success_rate * 100).toFixed(1)}%` : "—"} />
+      <Kpi label="Duração média" value={sd.avg_duration_s ? `${Math.round(sd.avg_duration_s / 60)} min` : "—"} />
+      <Kpi label="Custo de IA" value={`R$ ${((sd.ai_cost?.today_cents ?? 0) / 100).toFixed(2)}`} detail={`mês: R$ ${((sd.ai_cost?.month_cents ?? 0) / 100).toFixed(2)}`} />
+    </section>}
+    <div className="row">
+      <Card title="Casos executados por hora" style={{ flex: "2 1 520px" }} actions={<ExportButtons kind="cases" filters={ef} compact />}>
+        <div className="hbars" role="img" aria-label="Casos por hora: passou e falhou">{(sd?.hourly ?? []).map((x: any) => <div key={x.h} title={`${new Date(x.h).toLocaleString("pt-BR")} · ${x.passed} passou · ${x.failed} falhou`}>
+          <i style={{ display: "block", height: `${(x.failed / max) * 100}%`, background: "#f47230", borderRadius: "4px 4px 0 0", marginBottom: 2 }} />
+          <i style={{ display: "block", height: `${(x.passed / max) * 100}%`, background: "#257de0" }} /></div>)}</div>
+        <div className="inline" style={{ fontSize: 12, marginTop: 8 }}><span className="inline"><i style={{ width: 10, height: 10, background: "#257de0", borderRadius: 2 }} />Passou</span><span className="inline"><i style={{ width: 10, height: 10, background: "#f47230", borderRadius: 2 }} />Falhou</span></div>
+      </Card>
+      <Card title={`Alertas (${al.data?.length ?? 0})`} style={{ flex: "1 1 320px" }} actions={<ExportButtons kind="alerts" filters={ef} compact />}>
+        <div className="stack">{(al.data ?? []).map(a => <div key={a.id} className="msg warn"><b>{a.title}</b><div className="sub" style={{ margin: 0 }}>{a.severity} · {fmtDate(a.opened_at)} · {a.channels.join(", ")}</div></div>)}
+          {!al.data?.length && <span className="sub">Nenhum alerta aberto.</span>}</div>
+      </Card>
+    </div>
+    <div className="row">
+      <Card title="Testes instáveis (flaky)" style={{ flex: "1 1 360px" }} actions={<ExportButtons kind="flaky" filters={ef} compact />}>
+        <table><thead><tr><th>Projeto</th><th>Caso</th><th>Instabilidade</th></tr></thead><tbody>{(fl.data ?? []).map((f: any) => <tr key={f.project_key + f.case_code}><td>{f.project_key}</td><td>{f.case_code}</td><td>{f.failures} de {f.runs}</td></tr>)}
+          {!fl.data?.length && <tr><td colSpan={3} className="sub">Nenhum caso instável.</td></tr>}</tbody></table>
+      </Card>
+      <Card title="Logs" style={{ flex: "2 1 520px" }} actions={<span className="inline"><ExportButtons kind="logs" filters={ef} compact /><input value={q} onChange={e => setQ(e.target.value)} placeholder="filtrar texto" style={{ width: 200 }} aria-label="Filtrar logs" />
+        <select value={lvl} onChange={e => setLvl(Number(e.target.value))} style={{ width: 120 }} aria-label="Nível"><option value={10}>DEBUG+</option><option value={20}>INFO+</option><option value={30}>AVISO+</option><option value={40}>ERRO</option></select></span>}>
+        <div className="term" style={{ maxHeight: 360, overflowY: "auto" }}>{(lg.data ?? []).map(l => `${new Date(l.ts).toLocaleTimeString("pt-BR")}  ${({ 10: "DEBUG", 20: "INFO ", 30: "AVISO", 40: "ERRO " } as any)[l.level] ?? l.level}  ${l.component.padEnd(9)} ${l.execution_code ?? ""} ${l.message}`).join("\n") || "Sem registros."}</div>
+      </Card>
+    </div>
+  </Page>;
+}

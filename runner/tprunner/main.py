@@ -1,0 +1,369 @@
+"""Runner das máquinas de execução (Windows 10/11, Windows Server 2016+ ou Linux).
+
+Leve: um processo Python, sem banco local. Faz heartbeat com telemetria, pega trabalhos da fila do servidor,
+roda scripts pytest determinísticos ou sessões de agente, e transmite passos, evidências e logs em tempo real.
+
+Configuração (variáveis ou runner.json ao lado):
+  TP_SERVER=http://servidor:8470   TP_RUNNER_TOKEN=tpm_...   TP_SLOTS=2   TP_WORK_DIR=C:\\TestPilotRunner
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import platform
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import zipfile
+from pathlib import Path
+
+import httpx
+
+VERSION = "1.0.0"
+
+
+def load_config() -> dict:
+    cfg = {}
+    f = Path(os.environ.get("TP_RUNNER_CONFIG", Path(__file__).with_name("runner.json")))
+    if f.exists():
+        cfg = json.loads(f.read_text(encoding="utf-8-sig"))
+    env = {"server": "TP_SERVER", "token": "TP_RUNNER_TOKEN", "slots": "TP_SLOTS", "work_dir": "TP_WORK_DIR",
+           "browser_mode": "TP_BROWSER_MODE", "profile_dir": "TP_BROWSER_PROFILE_DIR", "cdp_url": "TP_CDP_URL",
+           "browser_channel": "TP_BROWSER_CHANNEL", "browser_executable": "TP_BROWSER_EXECUTABLE", "headless": "TP_HEADLESS"}
+    for k, e in env.items():
+        if os.environ.get(e):
+            cfg[k] = os.environ[e]
+    cfg.setdefault("slots", 2)
+    cfg.setdefault("work_dir", str(Path.home() / "TestPilotRunner"))
+    cfg.setdefault("headless", "1")
+    return cfg
+
+
+def detect_capabilities(cfg: dict) -> list[str]:
+    caps = ["python", "http"]
+    try:
+        import playwright  # noqa: F401
+        if cfg.get("browser_channel") or cfg.get("browser_executable") or _playwright_browser_installed():
+            caps.append("browser")
+    except ImportError:
+        pass
+    if os.name == "nt":
+        try:
+            import pywinauto  # noqa: F401
+            caps.append("desktop")
+        except ImportError:
+            pass
+    try:
+        import rapidocr_onnxruntime  # noqa: F401
+        caps.append("ocr")
+    except ImportError:
+        pass
+    if cfg.get("browser_mode") in ("profile", "attach"):
+        caps.append("user_browser")
+    caps.append("agent")  # o agente embutido sempre existe (usa a IA do servidor ou o planejador determinístico)
+    if shutil.which("picoclaw"):
+        caps.append("picoclaw")
+    return caps
+
+
+def _playwright_browser_installed() -> bool:
+    base = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH", Path.home() / ("AppData/Local/ms-playwright" if os.name == "nt" else ".cache/ms-playwright")))
+    return base.exists() and any(base.glob("chromium*"))
+
+
+def metrics() -> dict:
+    import psutil
+    disk = psutil.disk_usage(os.environ.get("SystemDrive", "C:") + "\\" if os.name == "nt" else "/")
+    net = psutil.net_io_counters()
+    m = {"cpu": psutil.cpu_percent(interval=None), "ram": psutil.virtual_memory().percent, "disk": disk.percent,
+         "net_bytes": net.bytes_sent + net.bytes_recv}
+    try:
+        temps = psutil.sensors_temperatures() if hasattr(psutil, "sensors_temperatures") else {}
+        vals = [t.current for arr in temps.values() for t in arr if t.current]
+        m["temp_c"] = max(vals) if vals else None
+    except Exception:  # noqa: BLE001
+        m["temp_c"] = None
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=3)
+        m["gpu"] = float(out.stdout.strip().splitlines()[0]) if out.returncode == 0 else None
+    except Exception:  # noqa: BLE001
+        m["gpu"] = None
+    return m
+
+
+class Runner:
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        self.http = httpx.Client(base_url=cfg["server"].rstrip("/"), headers={"X-Runner-Token": cfg["token"]}, timeout=60)
+        self.slots = 1 if cfg.get("browser_mode") in ("profile", "attach") else int(cfg["slots"])
+        self.active: dict[int, threading.Thread] = {}
+        self.abort: set[int] = set()
+        self.approvals: dict[int, str] = {}
+        self.caps = detect_capabilities(cfg)
+        self.work = Path(cfg["work_dir"])
+        self.work.mkdir(parents=True, exist_ok=True)
+        self._last_net = None
+        self.license = "unknown"
+        self.stop = threading.Event()
+        self.pending_human: dict[int, tuple[str, int]] = {}
+
+    # ---------- servidor ----------
+    def post(self, path: str, **kw):
+        r = self.http.post(path, **kw)
+        r.raise_for_status()
+        return r.json()
+
+    def heartbeat(self) -> None:
+        import psutil
+        m = metrics()
+        now = time.time()
+        if self._last_net:
+            dt = now - self._last_net[0]
+            m["net_kbps"] = round((m["net_bytes"] - self._last_net[1]) * 8 / 1000 / max(dt, 0.1), 1)
+        self._last_net = (now, m.pop("net_bytes"))
+        body = {"hostname": socket.gethostname(), "os": f"{platform.system()} {platform.release()}", "capabilities": self.caps,
+                "cpu_cores": psutil.cpu_count(), "ram_gb": round(psutil.virtual_memory().total / 2**30), "version": VERSION,
+                "metrics": m, "active_slots": len(self.active)}
+        res = self.post("/api/runner/heartbeat", json=body)
+        self.abort.update(res.get("abort_case_runs", []))
+        for a in res.get("approvals", []):
+            self.approvals[a["id"]] = a["decision"]
+        self.license = res.get("license", "unknown")
+        for aid, decision in list(self.approvals.items()):   # pessoa resolveu o desafio / decidiu
+            item = self.pending_human.pop(aid, None)
+            if item:
+                path, cr = item
+                Path(path).write_text(json.dumps({"decision": decision}), encoding="utf-8")
+                self.approvals.pop(aid, None)
+                try:
+                    self.events([{"type": "case_status", "case_run_id": cr, "status": "running"}])
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def events(self, evs: list[dict]) -> list[dict]:
+        return self.post("/api/runner/events", json={"events": evs}).get("results", [])
+
+    def evidence(self, case_run_id: int, kind: str, path: Path) -> None:
+        with path.open("rb") as f:
+            self.http.post("/api/runner/evidence", data={"case_run_id": case_run_id, "kind": kind, "name": path.name},
+                           files={"file": (path.name, f)}).raise_for_status()
+
+    # ---------- laço principal ----------
+    def run_forever(self) -> None:
+        print(f"Orqion Qortex runner {VERSION} · {socket.gethostname()} · capacidades: {', '.join(self.caps)}")
+        threading.Thread(target=self._hb_loop, daemon=True).start()
+        while not self.stop.is_set():
+            free = self.slots - len(self.active)
+            if free > 0 and self.license == "active":
+                try:
+                    jobs = self.post("/api/runner/lease", json={"slots": free}).get("jobs", [])
+                except Exception as e:  # noqa: BLE001
+                    print("lease falhou:", e)
+                    jobs = []
+                for job in jobs:
+                    t = threading.Thread(target=self._run_job, args=(job,), daemon=True)
+                    self.active[job["id"]] = t
+                    t.start()
+            self.stop.wait(1.0 if self.active else 2.0)
+            for jid, t in list(self.active.items()):
+                if not t.is_alive():
+                    self.active.pop(jid, None)
+
+    def _hb_loop(self) -> None:
+        while not self.stop.is_set():
+            try:
+                self.heartbeat()
+            except Exception as e:  # noqa: BLE001
+                print("heartbeat falhou:", e)
+            self.stop.wait(5)
+
+    def _extend_loop(self, job_id: int, done: threading.Event) -> None:
+        while not done.wait(30):
+            try:
+                self.post(f"/api/runner/jobs/{job_id}/extend")
+            except Exception:  # noqa: BLE001
+                pass
+
+    def job_env(self, job: dict) -> dict:
+        """Headers de liberação do ambiente de teste (o valor vem do cofre do servidor só para este trabalho)."""
+        if not job.get("bypass_header") or not job.get("bypass_secret_id"):
+            return {}
+        try:
+            v = self.post("/api/runner/secret", json={"job_id": job["id"], "secret_id": job["bypass_secret_id"]})["value"]
+            return {"TP_EXTRA_HEADERS": json.dumps({job["bypass_header"]: v})}
+        except Exception as e:  # noqa: BLE001
+            print("bypass indisponível:", e)
+            return {}
+
+    def watch_human(self, cr: int, events_file: Path, done: threading.Event) -> None:
+        """Acompanha pedidos de intervenção humana (ex.: CAPTCHA com chave real) e abre a aprovação no servidor."""
+        pos = 0
+        while not done.wait(0.5):
+            if not events_file.exists():
+                continue
+            with events_file.open("rb") as f:
+                f.seek(pos)
+                chunk = f.read()
+            cut = chunk.rfind(b"\n") + 1   # só consome linhas completas (o pytest pode estar no meio de uma escrita)
+            pos += cut
+            for ln in chunk[:cut].decode("utf-8", errors="replace").splitlines():
+                if not ln.strip():
+                    continue
+                try:
+                    ev = json.loads(ln)
+                except ValueError:
+                    continue
+                if ev.get("type") != "human_needed":
+                    continue
+                try:
+                    res = self.events([{"type": "approval_request", "kind": "human_challenge", "case_run_id": cr,
+                                        "action": {"vendor": ev.get("vendor"), "headless": ev.get("headless")}, "reason": ev["reason"]},
+                                       {"type": "case_status", "case_run_id": cr, "status": "waiting_human"}])
+                    aid = res[0].get("approval_id")
+                    if aid:
+                        self.pending_human[aid] = (str(events_file.with_name("resume.json")), cr)
+                except Exception as e:  # noqa: BLE001
+                    print("pedido humano falhou:", e)
+
+    def _run_job(self, job: dict) -> None:
+        done = threading.Event()
+        threading.Thread(target=self._extend_loop, args=(job["id"], done), daemon=True).start()
+        ok, err = True, None
+        try:
+            if job["kind"] == "map_app":
+                if job.get("app_kind") == "desktop":
+                    from tprunner.desktop import explore
+                    pages = explore(job["executable"])
+                else:
+                    from tprunner.crawler import crawl
+                    pages = crawl(job["base_url"], int(job.get("max_pages", 30)), self.cfg)
+                self.post("/api/runner/map_result", json={"map_run_id": job["map_run_id"], "pages": pages})
+            elif job["kind"] == "agent_session" or job.get("mode") == "agent":
+                from tprunner.agent import run_agent_job
+                run_agent_job(self, job)
+            else:
+                self._run_script(job)
+        except Exception as e:  # noqa: BLE001
+            ok, err = False, f"{e}\n{traceback.format_exc()[-1200:]}"
+            print(f"trabalho {job['id']} ({job['kind']}) falhou: {e}")
+            if job.get("case_run_id"):
+                try:
+                    self.events([{"type": "case_finished", "case_run_id": job["case_run_id"], "status": "error",
+                                  "error": {"message": str(e)[:500]}}])
+                except Exception:  # noqa: BLE001
+                    pass
+        finally:
+            done.set()
+            try:
+                self.post(f"/api/runner/jobs/{job['id']}/done", json={"ok": ok, "error": err})
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _workspace(self, artifact_id: int) -> Path:
+        d = self.work / "artefatos" / str(artifact_id)
+        if not (d / "conftest.py").exists():
+            r = self.http.get(f"/api/runner/artifact/{artifact_id}.zip")
+            r.raise_for_status()
+            d.mkdir(parents=True, exist_ok=True)
+            zipfile.ZipFile(io.BytesIO(r.content)).extractall(d)
+        return d
+
+    def _run_script(self, job: dict) -> None:
+        cr = job["case_run_id"]
+        ws = self._workspace(job["artifact_id"])
+        run_dir = self.work / "execucoes" / str(cr)
+        if run_dir.exists():
+            shutil.rmtree(run_dir, ignore_errors=True)
+        run_dir.mkdir(parents=True)
+        events_file = run_dir / "events.jsonl"
+        hdone = threading.Event()
+        threading.Thread(target=self.watch_human, args=(cr, events_file, hdone), daemon=True).start()
+        env = dict(os.environ, **self.job_env(job), TP_BASE_URL=job.get("base_url") or "", TP_EVIDENCE_DIR=str(run_dir / "evidencias"),
+                   TP_EVENTS_FILE=str(events_file), TP_CASE_RUN_ID=str(cr), TP_OBJECTS=str(ws / "objects.json"),
+                   TP_MODULES=",".join(job.get("modules", [])), TP_HEADLESS=str(self.cfg.get("headless", "1")),
+                   TP_APP_KIND=job.get("app_kind") or "web", TP_EXECUTABLE=job.get("executable") or "",
+                   PYTHONPATH=os.pathsep.join([str(Path(__file__).resolve().parent.parent), os.environ.get("PYTHONPATH", "")]))
+        if self.cfg.get("browser_channel"):
+            env["TP_BROWSER_CHANNEL"] = self.cfg["browser_channel"]
+        for k, e in (("browser_mode", "TP_BROWSER_MODE"), ("profile_dir", "TP_BROWSER_PROFILE_DIR"), ("cdp_url", "TP_CDP_URL")):
+            if self.cfg.get(k):
+                env[e] = str(self.cfg[k])
+        if self.cfg.get("browser_executable"):
+            env["TP_BROWSER_EXECUTABLE"] = self.cfg["browser_executable"]
+        self.events([{"type": "case_started", "case_run_id": cr, "attempt": job.get("attempt", 1), "case_code": job["case_code"]}])
+        t0 = time.time()
+        proc = subprocess.Popen([sys.executable, "-m", "pytest", job["test_file"], "-q", "-p", "no:cacheprovider", "--no-header",
+                                 "-rN", f"--junitxml={run_dir / 'junit.xml'}"], cwd=ws, env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        pos, result, uploaded = 0, None, set()
+        while True:
+            finished = proc.poll() is not None
+            if cr in self.abort:
+                proc.kill()
+                result = {"status": "aborted", "message": "Interrompido pelo usuário"}
+                break
+            if events_file.exists():
+                with events_file.open("rb") as f:
+                    f.seek(pos)
+                    chunk = f.read()
+                cut = chunk.rfind(b"\n") + 1   # só linhas completas; o resto fica para a próxima leitura
+                pos += cut
+                batch = []
+                for ln in chunk[:cut].decode("utf-8", errors="replace").splitlines():
+                    if not ln.strip():
+                        continue
+                    try:
+                        ev = json.loads(ln)
+                    except ValueError:
+                        continue
+                    if ev["type"] in ("step", "log"):
+                        batch.append(ev)
+                    elif ev["type"] == "case_result":
+                        result = ev
+                    elif ev["type"] == "evidence_file" and ev["path"] not in uploaded:
+                        uploaded.add(ev["path"])
+                        try:
+                            self.evidence(cr, ev["kind"], Path(ev["path"]))
+                        except Exception:  # noqa: BLE001
+                            pass
+                if batch:
+                    self.events(batch)
+            if finished:
+                break
+            time.sleep(0.3)
+        hdone.set()
+        out = proc.stdout.read() if proc.stdout else ""
+        (run_dir / "pytest.log").write_text(out, encoding="utf-8")
+        for f in [run_dir / "pytest.log", run_dir / "junit.xml", *sorted((run_dir / "evidencias").glob("*.txt"))]:
+            if f.exists():
+                try:
+                    self.evidence(cr, "log", f)
+                except Exception:  # noqa: BLE001
+                    pass
+        if result is None:
+            result = {"status": "error", "message": out[-1500:] or f"pytest terminou com código {proc.returncode}"}
+        status = {"passed": "passed", "failed": "failed", "skipped": "skipped", "aborted": "aborted"}.get(result["status"], "error")
+        if status == "skipped" and "requer agente" in (result.get("message") or "") and "agents" in job.get("modules", []):
+            from tprunner.agent import run_agent_job
+            job = {**job, "mode": "agent", "resume_from_script": True}
+            run_agent_job(self, job)
+            return
+        self.events([{"type": "case_finished", "case_run_id": cr, "status": status, "duration_ms": int((time.time() - t0) * 1000),
+                      "error": {"message": result.get("message")} if status in ("failed", "error") else None}])
+
+
+def main() -> None:
+    cfg = load_config()
+    if not cfg.get("server") or not cfg.get("token"):
+        sys.exit("Configure TP_SERVER e TP_RUNNER_TOKEN (ou runner.json).")
+    Runner(cfg).run_forever()
+
+
+if __name__ == "__main__":
+    main()

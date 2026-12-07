@@ -1,0 +1,128 @@
+"""Clientes mínimos (httpx) para provedores de IA. Sem SDKs proprietários.
+
+openai_compatible cobre OpenAI, Ollama, vLLM, LM Studio, llama.cpp server e qualquer endpoint /v1/chat/completions.
+"""
+from __future__ import annotations
+
+import json
+import re
+import time
+from dataclasses import dataclass
+
+import httpx
+
+from testpilot.db.pool import connection
+
+
+@dataclass
+class AIResult:
+    text: str
+    provider: str
+    model: str | None
+    tokens_in: int = 0
+    tokens_out: int = 0
+    latency_ms: int = 0
+
+
+PII_PATTERNS = [
+    (re.compile(r"\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b"), "[CPF]"),
+    (re.compile(r"\b\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2}\b"), "[CNPJ]"),
+    (re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"), "[EMAIL]"),
+    (re.compile(r"R\$\s?\d{1,3}(\.\d{3})*(,\d{2})?"), "[VALOR]"),
+]
+
+
+def mask_pii(text: str) -> str:
+    for rx, rep in PII_PATTERNS:
+        text = rx.sub(rep, text)
+    return text
+
+
+async def _call(vendor: str, base_url: str, api_key: str | None, model: str, system: str, prompt: str,
+                max_tokens: int = 4000) -> AIResult:
+    t0 = time.perf_counter()
+    async with httpx.AsyncClient(timeout=120) as http:
+        if vendor in ("openai_compatible", "azure_openai"):
+            headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+            if vendor == "azure_openai":
+                headers = {"api-key": api_key or ""}
+            r = await http.post(f"{base_url.rstrip('/')}/chat/completions", headers=headers, json={
+                "model": model, "max_tokens": max_tokens, "temperature": 0,
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]})
+            r.raise_for_status()
+            d = r.json()
+            u = d.get("usage", {})
+            return AIResult(d["choices"][0]["message"]["content"], vendor, model, u.get("prompt_tokens", 0),
+                            u.get("completion_tokens", 0), int((time.perf_counter() - t0) * 1000))
+        if vendor == "anthropic":
+            r = await http.post(f"{base_url.rstrip('/')}/v1/messages", headers={
+                "x-api-key": api_key or "", "anthropic-version": "2023-06-01"}, json={
+                "model": model, "max_tokens": max_tokens, "system": system, "temperature": 0,
+                "messages": [{"role": "user", "content": prompt}]})
+            r.raise_for_status()
+            d = r.json()
+            txt = "".join(b.get("text", "") for b in d.get("content", []) if b.get("type") == "text")
+            u = d.get("usage", {})
+            return AIResult(txt, vendor, model, u.get("input_tokens", 0), u.get("output_tokens", 0),
+                            int((time.perf_counter() - t0) * 1000))
+        if vendor == "gemini":
+            r = await http.post(f"{base_url.rstrip('/')}/v1beta/models/{model}:generateContent",
+                                params={"key": api_key or ""}, json={
+                                    "systemInstruction": {"parts": [{"text": system}]},
+                                    "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                                    "generationConfig": {"temperature": 0, "maxOutputTokens": max_tokens}})
+            r.raise_for_status()
+            d = r.json()
+            txt = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"])
+            u = d.get("usageMetadata", {})
+            return AIResult(txt, vendor, model, u.get("promptTokenCount", 0), u.get("candidatesTokenCount", 0),
+                            int((time.perf_counter() - t0) * 1000))
+    raise ValueError(f"Fornecedor não suportado: {vendor}")
+
+
+async def complete(task: str, system: str, prompt: str, *, project_id: int | None = None,
+                   confidential: bool = False) -> AIResult | None:
+    """Chama o provedor configurado para a tarefa (com reserva). Devolve None quando a rota é o heurístico
+    ou quando nenhum provedor respondeu — o chamador então usa a lógica determinística."""
+    from testpilot.services.admin import secret_value
+
+    async with connection() as conn:
+        policy = await conn.fetchval("SELECT value FROM core.settings WHERE key='ai_policy'") or {}
+        route = await conn.fetchrow(
+            """SELECT p.code, p.vendor, p.base_url, p.secret_id, p.is_cloud, p.enabled, r.model,
+                      fp.code fcode, fp.vendor fvendor, fp.base_url fbase, fp.secret_id fsecret, fp.is_cloud fcloud,
+                      fp.enabled fenabled, r.fallback_model
+               FROM ai.task_routes r JOIN ai.providers p ON p.id=r.provider_id
+               LEFT JOIN ai.providers fp ON fp.id=r.fallback_provider WHERE r.task=$1""", task)
+        if not route:
+            return None
+        candidates = [(route["code"], route["vendor"], route["base_url"], route["secret_id"], route["is_cloud"],
+                       route["enabled"], route["model"])]
+        if route["fcode"]:
+            candidates.append((route["fcode"], route["fvendor"], route["fbase"], route["fsecret"], route["fcloud"],
+                               route["fenabled"], route["fallback_model"]))
+        for code, vendor, base, secret_id, is_cloud, enabled, model in candidates:
+            if vendor == "heuristic" or not enabled or not base or not model:
+                continue
+            if is_cloud and (not policy.get("allow_cloud") or (confidential and policy.get("confidential_local_only", True))):
+                continue
+            masked = bool(is_cloud and policy.get("mask_pii", True))
+            p = mask_pii(prompt) if masked else prompt
+            key = await secret_value(conn, secret_id) if secret_id else None
+            try:
+                res = await _call(vendor, base, key, model, system, p)
+                res.provider = code
+                await conn.execute("INSERT INTO ai.calls (provider, model, task, project_id, tokens_in, tokens_out, latency_ms, ok, masked)"
+                                   " VALUES ($1,$2,$3,$4,$5,$6,$7,true,$8)", code, model, task, project_id,
+                                   res.tokens_in, res.tokens_out, res.latency_ms, masked)
+                return res
+            except Exception as e:  # noqa: BLE001
+                await conn.execute("INSERT INTO ai.calls (provider, model, task, project_id, ok, error, masked)"
+                                   " VALUES ($1,$2,$3,$4,false,$5,$6)", code, model, task, project_id, str(e)[:500], masked)
+    return None
+
+
+def extract_json(text: str):
+    m = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
+    raw = m.group(1) if m else text[text.find("{"): text.rfind("}") + 1] if "{" in text else text
+    return json.loads(raw)

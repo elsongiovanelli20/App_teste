@@ -1,0 +1,110 @@
+"""Trabalhos do servidor (fila 'server') e o agendador. Rodam no mesmo processo da API como tarefas asyncio
+— um único serviço Windows — ou separados (`testpilot worker`) quando houver carga."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import socket
+import traceback
+
+from testpilot.core import queue
+from testpilot.db.pool import connection
+from testpilot.licensing.manager import license_manager
+
+log = logging.getLogger("testpilot.worker")
+WORKER_ID = f"srv-{socket.gethostname()}"
+
+
+async def run_job(job: dict) -> None:
+    kind, p = job["kind"], job["payload"]
+    if kind == "ingest_source":
+        from testpilot.services.knowledge import process_source
+        await process_source(p["source_id"])
+    elif kind == "generate_code":
+        from testpilot.services.codegen import build_artifact
+        await build_artifact(p["artifact_id"])
+    elif kind == "verdict":
+        from testpilot.services.acceptance import ai_verdict
+        await ai_verdict(p["case_run_id"])
+    elif kind == "report":
+        from testpilot.services.executions import write_report
+        await write_report(p["execution_id"])
+        await _gate_after_execution(p["execution_id"])
+    elif kind == "analyze_repo":
+        from testpilot.services.repo_analysis import analyze_repo
+        await analyze_repo(p["repo_id"])
+    else:
+        raise ValueError(f"Trabalho desconhecido: {kind}")
+
+
+async def _gate_after_execution(execution_id: int) -> None:
+    from testpilot.services.acceptance import evaluate_gate
+    async with connection() as conn:
+        e = await conn.fetchrow("SELECT project_id, trigger, trigger_ref FROM run.executions WHERE id=$1", execution_id)
+        # aguarda os pareceres pendentes desta execução
+        for _ in range(20):
+            pend = await conn.fetchval("SELECT count(*) FROM run.jobs WHERE execution_id=$1 AND kind='verdict' AND status IN ('ready','leased')",
+                                       execution_id)
+            if not pend:
+                break
+            await asyncio.sleep(0.5)
+    ref = e["trigger_ref"] or {}
+    if e["trigger"] == "pull_request" and ref.get("pr"):
+        await evaluate_gate(e["project_id"], "pull_request", str(ref["pr"]), execution_id, ref.get("story"))
+    elif ref.get("story"):
+        await evaluate_gate(e["project_id"], "story", ref["story"], execution_id, ref["story"])
+    elif e["trigger"] == "release" and ref.get("release"):
+        await evaluate_gate(e["project_id"], "release", str(ref["release"]), execution_id)
+
+
+async def worker_loop(stop: asyncio.Event, concurrency: int = 4) -> None:
+    sem = asyncio.Semaphore(concurrency)
+
+    async def handle(job):
+        async with sem:
+            try:
+                await run_job(job)
+                await queue.complete(job["id"], ok=True)
+            except Exception as e:  # noqa: BLE001
+                log.error("Trabalho %s falhou: %s", job["id"], e)
+                await queue.complete(job["id"], ok=False, error=f"{e}\n{traceback.format_exc()[-1500:]}")
+
+    while not stop.is_set():
+        try:
+            if license_manager.status != "active":
+                await asyncio.sleep(5)
+                continue
+            jobs = await queue.lease(target="server", worker=WORKER_ID, limit=concurrency, lease_seconds=300, project_caps=False)
+            for j in jobs:
+                asyncio.create_task(handle(j))
+            if not jobs:
+                await asyncio.wait_for(stop.wait(), timeout=1.0)
+        except asyncio.TimeoutError:
+            pass
+        except Exception as e:  # noqa: BLE001
+            log.exception("worker: %s", e)
+            await asyncio.sleep(2)
+
+
+async def scheduler_loop(stop: asyncio.Event) -> None:
+    from testpilot.services import monitoring, schedules
+    tick = 0
+    while not stop.is_set():
+        try:
+            await license_manager.refresh()
+            if license_manager.status == "active":
+                await queue.reclaim_expired()
+                await schedules.tick()
+                if tick % 2 == 0:
+                    await monitoring.evaluate_alerts()
+                if tick % 120 == 0:
+                    async with connection() as conn:
+                        await conn.execute("SELECT core.ensure_partitions(3)")
+                        await conn.execute("REFRESH MATERIALIZED VIEW CONCURRENTLY run.mv_flaky_cases")
+        except Exception as e:  # noqa: BLE001
+            log.exception("agendador: %s", e)
+        tick += 1
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=30)
+        except asyncio.TimeoutError:
+            pass

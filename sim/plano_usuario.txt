@@ -1,0 +1,50 @@
+Plano de testes - Contas a Pagar (enviado pelo time, sem estrutura formal)
+História: FIN-1312
+AC-1: Analista consegue cadastrar título com vencimento futuro
+AC-2: Vencimento anterior a hoje é bloqueado
+RN-22: Juros de 0,033% ao dia sobre o valor do título
+REQ-030: Histórico de títulos lista os lançamentos
+REQ-040: Acesso ao sistema é protegido por CAPTCHA (hCaptcha)
+
+Suíte: Cadastro de títulos
+CT-001 Cadastrar título válido (AC-1)
+- abrir /contas-pagar/novo
+- preencher "Fornecedor" com "FORN-0091"
+- preencher "Valor" com "1250,00"
+- preencher "Vencimento" com "2030-01-10"
+- clicar "Salvar título"
+- verificar texto "Título salvo"
+CT-002 Bloquear vencimento retroativo (AC-2)
+- abrir /contas-pagar/novo
+- preencher "Fornecedor" com "FORN-0092"
+- preencher "Valor" com "99,00"
+- preencher "Vencimento" com "2020-01-01"
+- clicar "Salvar título"
+- verificar texto "Vencimento não pode ser anterior a hoje"
+
+Suíte: API
+CT-003 Juros de 30 dias (RN-22)
+- api GET /api/juros?valor=1250&dias=30 => 200 contém "12.38"
+CT-004 Histórico lista os títulos (REQ-030)
+- abrir /contas-pagar/historico
+- verificar texto "Histórico de títulos"
+
+Suíte: Rotina do analista (agente)
+CT-005 Conferir e enviar o relatório do histórico
+- modo: agent
+- Abra a página "/contas-pagar/historico"
+- Verifique que aparece "FORN-0091"
+- Clique em "Enviar relatório"
+- Verifique que aparece "Relatório enviado"
+
+Suíte: Acesso
+CT-006 Entrar com CAPTCHA de teste (REQ-040)
+- abrir /acesso
+- preencher "Usuário" com "analista"
+- clicar "Entrar"
+- verificar texto "Acesso liberado"
+CT-007 Entrar quando o ambiente usa CAPTCHA real (REQ-040)
+- abrir /acesso-real
+- preencher "Usuário" com "analista"
+- clicar "Entrar"
+- verificar texto "Acesso liberado"

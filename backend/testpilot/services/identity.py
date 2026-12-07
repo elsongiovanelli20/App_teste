@@ -1,0 +1,354 @@
+"""Login, MFA, sessões, usuários, perfis e tokens de API."""
+from __future__ import annotations
+
+import secrets as _secrets
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from testpilot.config import get_settings
+from testpilot.core.capability import Ctx, capability
+from testpilot.core.errors import AppError, Conflict, NotFound, Unauthorized
+from testpilot.db.pool import connection, row, rows, transaction
+from testpilot.security import vault
+from testpilot.security.auth import (Principal, decode_access_token, hash_password, issue_access_token,
+                                     new_opaque_token, new_totp_secret, password_problems, sha256, totp_uri,
+                                     verify_password, verify_totp)
+from testpilot.services.audit import record
+
+
+async def _policy(conn) -> dict:
+    return await conn.fetchval("SELECT value FROM core.settings WHERE key='security'") or {}
+
+
+async def _permissions(conn, user_id: int) -> tuple[frozenset[str], frozenset[int] | None]:
+    recs = await conn.fetch(
+        """SELECT ur.project_id, rp.permission_code FROM sec.user_roles ur
+           JOIN sec.role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = $1""", user_id)
+    perms = frozenset(r["permission_code"] for r in recs)
+    global_role = any(r["project_id"] is None for r in recs)
+    scope = None if global_role or not recs else frozenset(r["project_id"] for r in recs if r["project_id"])
+    return perms, scope
+
+
+async def bootstrap_admin(email: str, password: str, name: str = "Administrador") -> int:
+    problems = password_problems(password)
+    if problems:
+        raise AppError("weak_password", "Senha fraca: " + ", ".join(problems))
+    async with transaction() as conn:
+        if await conn.fetchval("SELECT count(*) FROM sec.users"):
+            raise Conflict("already_initialized", "Já existe usuário cadastrado")
+        uid = await conn.fetchval("INSERT INTO sec.users (email, display_name, password_hash) VALUES ($1,$2,$3) RETURNING id",
+                                  email, name, hash_password(password))
+        await conn.execute("INSERT INTO sec.user_roles (user_id, role_id) VALUES ($1, 1)", uid)
+    return uid
+
+
+async def needs_setup() -> bool:
+    async with connection() as conn:
+        return not await conn.fetchval("SELECT EXISTS (SELECT 1 FROM sec.users)")
+
+
+async def login(email: str, password: str, ip: str | None, user_agent: str | None) -> dict[str, Any]:
+    s = get_settings()
+    fail: AppError | None = None
+    async with transaction() as conn:
+        pol = await _policy(conn)
+        u = await conn.fetchrow("SELECT * FROM sec.users WHERE email = $1 FOR UPDATE", email)
+        now = datetime.now(timezone.utc)
+        if not u or u["status"] != "active":
+            fail = Unauthorized("invalid_credentials", "Usuário ou senha inválidos")
+        elif u["locked_until"] and u["locked_until"] > now:
+            fail = Unauthorized("account_locked", "Conta bloqueada temporariamente por tentativas erradas",
+                                until=u["locked_until"].isoformat())
+        elif not verify_password(u["password_hash"], password):
+            attempts = u["failed_attempts"] + 1
+            locked = now + timedelta(minutes=pol.get("lockout_minutes", 15)) if attempts >= pol.get("lockout_attempts", 5) else None
+            await conn.execute("UPDATE sec.users SET failed_attempts=$2, locked_until=$3 WHERE id=$1",
+                               u["id"], 0 if locked else attempts, locked)
+            await conn.execute("INSERT INTO audit.events (actor_kind, actor_id, action, ip, details) VALUES "
+                               "('user',$1,'auth.login_failed',$2::inet,$3)", str(u["id"]), ip, {"locked": bool(locked)})
+            fail = Unauthorized("invalid_credentials", "Usuário ou senha inválidos")
+        else:
+            mfa_required = bool(u["mfa_enabled"])
+            refresh = new_opaque_token("tpr")
+            sid = await conn.fetchval(
+                """INSERT INTO sec.sessions (user_id, refresh_hash, mfa_passed, ip, user_agent, expires_at)
+                   VALUES ($1,$2,$3,$4::inet,$5, now() + make_interval(hours => $6)) RETURNING id""",
+                u["id"], sha256(refresh), not mfa_required, ip, user_agent, s.refresh_token_hours)
+            await conn.execute("UPDATE sec.users SET failed_attempts=0, locked_until=NULL, last_login_at=now() WHERE id=$1", u["id"])
+            await conn.execute("INSERT INTO audit.events (actor_kind, actor_id, action, ip) VALUES ('user',$1,'auth.login',$2::inet)",
+                               str(u["id"]), ip)
+    if fail:  # a transação já foi gravada (contagem de tentativas/bloqueio) antes de responder
+        raise fail
+    return {"access_token": issue_access_token(s.jwt_secret, user_id=u["id"], session_id=str(sid),
+                                               mfa=not mfa_required, minutes=s.access_token_minutes),
+            "refresh_token": refresh, "mfa_required": mfa_required,
+            "mfa_setup_required": bool(pol.get("mfa_required")) and not u["mfa_enabled"]}
+
+
+async def verify_mfa(principal: Principal, code: str) -> dict[str, Any]:
+    s = get_settings()
+    async with transaction() as conn:
+        u = await conn.fetchrow("SELECT mfa_secret_enc FROM sec.users WHERE id=$1", principal.user_id)
+        if not u or not u["mfa_secret_enc"] or not verify_totp(vault.unseal(u["mfa_secret_enc"]).decode(), code):
+            raise Unauthorized("invalid_mfa", "Código de verificação inválido")
+        await conn.execute("UPDATE sec.sessions SET mfa_passed = true WHERE id = $1::uuid", principal.session_id)
+    return {"access_token": issue_access_token(s.jwt_secret, user_id=principal.user_id, session_id=principal.session_id,
+                                               mfa=True, minutes=s.access_token_minutes)}
+
+
+async def refresh_session(refresh_token: str) -> dict[str, Any]:
+    s = get_settings()
+    async with transaction() as conn:
+        sess = await conn.fetchrow("SELECT * FROM sec.sessions WHERE refresh_hash=$1 AND revoked_at IS NULL "
+                                   "AND expires_at > now() FOR UPDATE", sha256(refresh_token))
+        if not sess:
+            raise Unauthorized("invalid_refresh", "Sessão expirada")
+        pol = await _policy(conn)
+        idle = timedelta(minutes=pol.get("session_idle_minutes", 30))
+        if sess["last_seen_at"] + idle < datetime.now(timezone.utc):
+            await conn.execute("UPDATE sec.sessions SET revoked_at=now() WHERE id=$1", sess["id"])
+            raise Unauthorized("session_idle", "Sessão expirou por inatividade")
+        new_refresh = new_opaque_token("tpr")
+        await conn.execute("UPDATE sec.sessions SET refresh_hash=$2, last_seen_at=now() WHERE id=$1",
+                           sess["id"], sha256(new_refresh))
+    return {"access_token": issue_access_token(s.jwt_secret, user_id=sess["user_id"], session_id=str(sess["id"]),
+                                               mfa=sess["mfa_passed"], minutes=s.access_token_minutes),
+            "refresh_token": new_refresh}
+
+
+async def logout(principal: Principal) -> None:
+    async with connection() as conn:
+        await conn.execute("UPDATE sec.sessions SET revoked_at=now() WHERE id=$1::uuid", principal.session_id)
+
+
+async def principal_from_access(token: str, ip: str | None) -> Principal:
+    try:
+        claims = decode_access_token(get_settings().jwt_secret, token)
+    except Exception as e:  # noqa: BLE001
+        raise Unauthorized("invalid_token", "Token inválido ou expirado") from e
+    async with connection() as conn:
+        u = await conn.fetchrow(
+            """SELECT u.id, u.display_name, u.status, s.revoked_at FROM sec.users u
+               JOIN sec.sessions s ON s.id = $2::uuid AND s.user_id = u.id WHERE u.id = $1""",
+            int(claims["sub"]), claims["sid"])
+        if not u or u["status"] != "active" or u["revoked_at"]:
+            raise Unauthorized("invalid_session", "Sessão encerrada")
+        perms, scope = await _permissions(conn, u["id"])
+    if not claims.get("mfa"):
+        perms = frozenset({"auth.mfa_pending"})
+    return Principal(kind="user", user_id=u["id"], display=u["display_name"], permissions=perms,
+                     project_scope=scope, session_id=claims["sid"], ip=ip)
+
+
+async def principal_from_api_token(token: str, ip: str | None) -> Principal:
+    async with transaction() as conn:
+        t = await conn.fetchrow(
+            """UPDATE sec.api_tokens SET last_used_at = now() WHERE token_hash=$1 AND revoked_at IS NULL
+                 AND (expires_at IS NULL OR expires_at > now())
+               RETURNING id, user_id, scopes, name""", sha256(token))
+        if not t:
+            raise Unauthorized("invalid_api_token", "Token de API inválido")
+        u = await conn.fetchrow("SELECT display_name, status FROM sec.users WHERE id=$1", t["user_id"])
+        if u["status"] != "active":
+            raise Unauthorized("user_disabled", "Usuário do token está desativado")
+        perms, scope = await _permissions(conn, t["user_id"])
+    if t["scopes"]:
+        perms = perms & frozenset(t["scopes"])
+    return Principal(kind="api_token", user_id=t["user_id"], display=f"{u['display_name']} · {t['name']}",
+                     permissions=perms, project_scope=scope, ip=ip)
+
+
+# ---------------- capacidades ----------------
+@capability("auth.me", license_exempt=True)
+async def me(ctx: Ctx) -> dict:
+    """Dados do usuário autenticado e suas permissões."""
+    p = ctx.principal
+    async with connection() as conn:
+        u = row(await conn.fetchrow("SELECT public_id, email, display_name, mfa_enabled, auth_provider FROM sec.users WHERE id=$1",
+                                    p.user_id)) if p.user_id else {}
+    return {**(u or {}), "permissions": sorted(p.permissions),
+            "projects": None if p.project_scope is None else sorted(p.project_scope)}
+
+
+@capability("auth.mfa_setup", license_exempt=True, mutates=True)
+async def mfa_setup(ctx: Ctx) -> dict:
+    """Gera um novo segredo TOTP para o usuário (ativa após confirmar com auth.mfa_enable)."""
+    secret = new_totp_secret()
+    async with connection() as conn:
+        email = await conn.fetchval("UPDATE sec.users SET mfa_secret_enc=$2, mfa_enabled=false WHERE id=$1 RETURNING email",
+                                    ctx.principal.user_id, vault.seal(secret.encode()))
+    return {"secret": secret, "otpauth_uri": totp_uri(secret, email)}
+
+
+@capability("auth.mfa_enable", license_exempt=True, mutates=True)
+async def mfa_enable(ctx: Ctx, code: str) -> dict:
+    """Confirma o código do app autenticador e liga o MFA."""
+    async with connection() as conn:
+        enc = await conn.fetchval("SELECT mfa_secret_enc FROM sec.users WHERE id=$1", ctx.principal.user_id)
+        if not enc or not verify_totp(vault.unseal(enc).decode(), code):
+            raise AppError("invalid_mfa", "Código inválido")
+        await conn.execute("UPDATE sec.users SET mfa_enabled=true WHERE id=$1", ctx.principal.user_id)
+        await conn.execute("UPDATE sec.sessions SET mfa_passed=true WHERE id=$1::uuid", ctx.principal.session_id)
+    return {"mfa_enabled": True}
+
+
+@capability("users.list", permission="users.manage")
+async def users_list(ctx: Ctx) -> list[dict]:
+    """Lista usuários com perfis, MFA e último acesso."""
+    async with connection() as conn:
+        return rows(await conn.fetch(
+            """SELECT u.id, u.email, u.display_name, u.department, u.auth_provider, u.mfa_enabled, u.status,
+                      u.last_login_at, coalesce(array_agg(r.code) FILTER (WHERE r.code IS NOT NULL), '{}') roles
+               FROM sec.users u LEFT JOIN sec.user_roles ur ON ur.user_id=u.id LEFT JOIN sec.roles r ON r.id=ur.role_id
+               GROUP BY u.id ORDER BY u.display_name"""))
+
+
+@capability("users.create", permission="users.manage", mutates=True)
+async def users_create(ctx: Ctx, email: str, display_name: str, roles: list[str], password: str | None = None,
+                       auth_provider: str = "local", department: str | None = None) -> dict:
+    """Cria usuário. Respeita o limite max_users da licença."""
+    from testpilot.licensing.manager import license_manager
+    async with transaction() as conn:
+        count = await conn.fetchval("SELECT count(*) FROM sec.users WHERE status <> 'disabled'")
+        if count >= license_manager.limit("max_users"):
+            raise AppError("license_limit", f"Limite de {license_manager.limit('max_users')} usuários da licença atingido")
+        pwh = None
+        if auth_provider == "local":
+            if not password:
+                raise AppError("password_required", "Informe a senha inicial")
+            problems = password_problems(password, (await _policy(conn)).get("password_min_length", 12))
+            if problems:
+                raise AppError("weak_password", "Senha fraca: " + ", ".join(problems))
+            pwh = hash_password(password)
+        try:
+            uid = await conn.fetchval("INSERT INTO sec.users (email, display_name, password_hash, auth_provider, department)"
+                                      " VALUES ($1,$2,$3,$4,$5) RETURNING id", email, display_name, pwh, auth_provider, department)
+        except Exception as e:  # noqa: BLE001
+            if "unique" in str(e).lower():
+                raise Conflict("email_exists", "E-mail já cadastrado") from e
+            raise
+        await _set_roles(conn, uid, roles)
+    return {"id": uid}
+
+
+async def _set_roles(conn, user_id: int, roles: list[str], project_id: int | None = None) -> None:
+    ids = await conn.fetch("SELECT id, code FROM sec.roles WHERE code = ANY($1)", roles)
+    if len(ids) != len(set(roles)):
+        raise AppError("unknown_role", "Perfil desconhecido")
+    await conn.execute("DELETE FROM sec.user_roles WHERE user_id=$1 AND project_id IS NOT DISTINCT FROM $2", user_id, project_id)
+    for r in ids:
+        await conn.execute("INSERT INTO sec.user_roles (user_id, role_id, project_id) VALUES ($1,$2,$3)", user_id, r["id"], project_id)
+
+
+@capability("users.set_roles", permission="users.manage", mutates=True)
+async def users_set_roles(ctx: Ctx, user_id: int, roles: list[str], project_id: int | None = None) -> dict:
+    """Define os perfis do usuário (globais ou de um projeto)."""
+    async with transaction() as conn:
+        await _set_roles(conn, user_id, roles, project_id)
+    return {"ok": True}
+
+
+@capability("users.set_status", permission="users.manage", mutates=True)
+async def users_set_status(ctx: Ctx, user_id: int, status: str) -> dict:
+    """Ativa ou desativa um usuário (desativar encerra as sessões)."""
+    if status not in ("active", "disabled"):
+        raise AppError("bad_status", "Status inválido")
+    async with transaction() as conn:
+        await conn.execute("UPDATE sec.users SET status=$2 WHERE id=$1", user_id, status)
+        if status == "disabled":
+            await conn.execute("UPDATE sec.sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL", user_id)
+    return {"ok": True}
+
+
+@capability("api_tokens.create", license_exempt=False, mutates=True)
+async def api_tokens_create(ctx: Ctx, name: str, scopes: list[str] | None = None, expires_days: int | None = 90) -> dict:
+    """Cria token de API para cliente MCP ou CI. O valor aparece só uma vez."""
+    token = new_opaque_token("tpk")
+    async with connection() as conn:
+        tid = await conn.fetchval(
+            """INSERT INTO sec.api_tokens (user_id, name, prefix, token_hash, scopes, expires_at)
+               VALUES ($1,$2,$3,$4,$5, CASE WHEN $6::int IS NULL THEN NULL ELSE now() + make_interval(days => $6::int) END)
+               RETURNING id""", ctx.principal.user_id, name, token[:10], sha256(token), scopes or [], expires_days)
+    return {"id": tid, "token": token}
+
+
+@capability("api_tokens.list")
+async def api_tokens_list(ctx: Ctx) -> list[dict]:
+    """Tokens de API do usuário."""
+    async with connection() as conn:
+        return rows(await conn.fetch("SELECT id, name, prefix, scopes, last_used_at, expires_at, revoked_at, created_at "
+                                     "FROM sec.api_tokens WHERE user_id=$1 ORDER BY created_at DESC", ctx.principal.user_id))
+
+
+@capability("api_tokens.revoke", mutates=True)
+async def api_tokens_revoke(ctx: Ctx, token_id: int) -> dict:
+    """Revoga um token de API."""
+    async with connection() as conn:
+        r = await conn.execute("UPDATE sec.api_tokens SET revoked_at=now() WHERE id=$1 AND (user_id=$2 OR $3)",
+                               token_id, ctx.principal.user_id, ctx.principal.can("users.manage"))
+    if r.endswith("0"):
+        raise NotFound("token_not_found", "Token não encontrado")
+    return {"ok": True}
+
+
+@capability("security.policies_get", permission="users.manage")
+async def policies_get(ctx: Ctx) -> dict:
+    """Políticas de segurança (MFA, sessão, bloqueio, rede)."""
+    async with connection() as conn:
+        return await _policy(conn)
+
+
+@capability("security.policies_set", permission="users.manage", mutates=True)
+async def policies_set(ctx: Ctx, policies: dict) -> dict:
+    """Altera políticas de segurança."""
+    allowed = {"mfa_required", "session_idle_minutes", "lockout_attempts", "lockout_minutes", "allowed_cidrs", "password_min_length"}
+    bad = set(policies) - allowed
+    if bad:
+        raise AppError("bad_policy", f"Chaves inválidas: {', '.join(bad)}")
+    async with connection() as conn:
+        v = await conn.fetchval("UPDATE core.settings SET value = value || $1, updated_by=$2, updated_at=now() "
+                                "WHERE key='security' RETURNING value", policies, ctx.principal.user_id)
+    return v
+
+
+@capability("audit.list", permission="audit.read")
+async def audit_list(ctx: Ctx, limit: int = 100, action_prefix: str | None = None, actor_id: str | None = None) -> list[dict]:
+    """Trilha de auditoria (mais recentes primeiro)."""
+    async with connection() as conn:
+        return rows(await conn.fetch(
+            """SELECT id, ts, actor_kind, actor_id, action, target_kind, target_id, project_id, host(ip) ip, details,
+                      encode(hash,'hex') hash
+               FROM audit.events WHERE ($1::text IS NULL OR action LIKE $1 || '%') AND ($2::text IS NULL OR actor_id=$2)
+               ORDER BY ts DESC, id DESC LIMIT $3""", action_prefix, actor_id, min(limit, 1000)))
+
+
+@capability("audit.verify_chain", permission="audit.read")
+async def audit_verify(ctx: Ctx, limit: int = 100000) -> dict:
+    """Recalcula a cadeia de hashes (seguindo prev_hash → hash) e aponta o primeiro registro adulterado ou removido."""
+    import hashlib
+    async with connection() as conn:
+        recs = await conn.fetch("SELECT id, ts, actor_kind, actor_id, action, target_kind, target_id, project_id, details::text d,"
+                                " prev_hash, hash FROM audit.events LIMIT $1", limit)
+        head = bytes(await conn.fetchval("SELECT last_hash FROM audit.chain_head WHERE id=1"))
+    by_prev = {bytes(r["prev_hash"]): r for r in recs}
+    prev, checked = b"\x00", 0
+    while prev in by_prev:
+        r = by_prev.pop(prev)
+        fields = [r["ts"], r["actor_kind"], r["actor_id"], r["action"], r["target_kind"], r["target_id"], r["project_id"], r["d"]]
+        txt = "|".join(_pg_text(x) for x in fields if x is not None)   # mesmo formato do concat_ws no gatilho
+        h = hashlib.sha256(prev + txt.encode()).digest()
+        if bytes(r["hash"]) != h:
+            return {"ok": False, "first_bad_id": r["id"], "checked": checked, "reason": "conteúdo alterado"}
+        prev, checked = h, checked + 1
+    if by_prev or (len(recs) < limit and prev != head):
+        return {"ok": False, "checked": checked, "reason": "registro removido ou cadeia quebrada",
+                "orphans": sorted(r["id"] for r in by_prev.values())[:20]}
+    return {"ok": True, "checked": checked}
+
+
+def _pg_text(v) -> str:
+    if isinstance(v, datetime):  # mesmo formato do gatilho: to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US')
+        v = v.astimezone(timezone.utc)
+        return v.strftime("%Y-%m-%d %H:%M:%S") + f".{v.microsecond:06d}"
+    return str(v)

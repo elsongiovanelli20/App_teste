@@ -1,0 +1,237 @@
+"""Motor determinístico (sem LLM). Garante que o app funcione offline e serve de rede de segurança
+quando um provedor de IA falha ou devolve algo inválido.
+
+Também define a pequena linguagem de passos que o gerador de código transforma em Python:
+  abrir <rota ou URL>
+  preencher "<campo>" com "<valor>"
+  selecionar "<campo>" opção "<valor>"
+  clicar "<texto do botão/link>"
+  verificar texto "<texto>"            | verificar ausente "<texto>"
+  verificar campo "<campo>" igual "<valor>"
+  verificar url contém "<trecho>"
+  marcar "<rótulo>"  | desmarcar "<rótulo>"     (caixas de seleção e opções de rádio)
+  api <MÉTODO> <caminho> [json] => <status> [contém "<texto>"] [em até <N> ms]
+  aguardar <segundos>
+
+Diretivas do caso (linhas "- chave: valor"): esperado, modo (script|agent|hybrid), rastreia, tipo, prioridade.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+REQ_RX = re.compile(r"^\s*[-*•]?\s*\(?((?:REQ|RF|RNF|RN|AC|BR)[-_ ]?\d+)\)?\s*[:\-–.)]\s*(.+)$", re.I)
+STORY_RX = re.compile(r"\b([A-Z][A-Z0-9]+-\d+)\b")
+CASE_RX = re.compile(r"^\s*(?:#+\s*)?(?:(CT-\d+|[A-Z]{2,4}-\d{2,4})\s*[:\-–·]?\s*|Cen[aá]rio\s*[:\-–]\s*|Caso\s*[:\-–]\s*)(.+)$", re.I)
+SUITE_RX = re.compile(r"^\s*(?:#+\s*)?(?:Su[ií]te|Funcionalidade|M[oó]dulo)\s*[:\-–]\s*(.+)$", re.I)
+STEP_RX = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s*(.+)$")
+NEGATIVE_HINTS = ("não pode", "nao pode", "não deve", "nao deve", "bloque", "inválid", "invalid", "rejeit",
+                  "acima de", "abaixo de", "limite", "proib", "erro", "não aceita", "obrigatóri")
+
+ACTION_RX = [
+    ("open", re.compile(r'^abrir\s+(\S+)$', re.I)),
+    ("fill", re.compile(r'^preencher\s+"([^"]+)"\s+com\s+"([^"]*)"$', re.I)),
+    ("select", re.compile(r'^selecionar\s+"([^"]+)"\s+op[cç][aã]o\s+"([^"]*)"$', re.I)),
+    ("click", re.compile(r'^clicar(?:\s+em)?\s+"([^"]+)"$', re.I)),
+    ("expect_text", re.compile(r'^verificar\s+texto\s+"([^"]+)"$', re.I)),
+    ("expect_absent", re.compile(r'^verificar\s+ausente\s+"([^"]+)"$', re.I)),
+    ("expect_field", re.compile(r'^verificar\s+campo\s+"([^"]+)"\s+igual\s+"([^"]*)"$', re.I)),
+    ("expect_url", re.compile(r'^verificar\s+url\s+cont[eé]m\s+"([^"]+)"$', re.I)),
+    ("check", re.compile(r'^marcar\s+"([^"]+)"$', re.I)),
+    ("uncheck", re.compile(r'^desmarcar\s+"([^"]+)"$', re.I)),
+    ("api", re.compile(r'^api\s+(GET|POST|PUT|PATCH|DELETE)\s+(\S+)(?:\s+(\{.*\}))?\s*=>\s*(\d{3})(?:\s+cont[eé]m\s+"([^"]+)")?(?:\s+em\s+at[eé]\s+(\d+)\s*ms)?$', re.I)),
+    ("wait", re.compile(r'^aguardar\s+(\d+(?:[.,]\d+)?)$', re.I)),
+]
+
+
+KIND_ALIASES = {
+    "funcional": "positive", "positivo": "positive", "negativo": "negative", "validacao": "negative", "validacao de campos": "negative",
+    "smoke": "smoke", "fumaca": "smoke", "regressao": "regression", "api": "api", "integracao": "api",
+    "desempenho": "performance", "performance": "performance", "seguranca": "security", "limite": "boundary",
+    "valor limite": "boundary", "fronteira": "boundary", "e2e": "e2e", "ponta a ponta": "e2e", "regra de negocio": "business_rule",
+    "calculo": "business_rule", "exploratorio": "exploratory", "usabilidade": "usability", "acessibilidade": "accessibility",
+    "visual": "visual", "bpm": "bpm",
+}
+
+
+def _norm(s: str) -> str:
+    import unicodedata
+    return "".join(ch for ch in unicodedata.normalize("NFD", s.strip().lower()) if unicodedata.category(ch) != "Mn")
+
+
+def parse_step(text: str) -> dict | None:
+    t = text.strip().rstrip(".")
+    for kind, rx in ACTION_RX:
+        m = rx.match(t)
+        if m:
+            return {"kind": kind, "args": [g for g in m.groups()]}
+    return None
+
+
+@dataclass
+class DraftCase:
+    code: str
+    title: str
+    steps: list[dict] = field(default_factory=list)
+    kinds: list[str] = field(default_factory=list)
+    priority: str = "medium"
+    requirement_codes: list[str] = field(default_factory=list)
+    expected: str | None = None
+    exec_mode: str = "script"
+    explicit_kinds: list[str] = field(default_factory=list)
+    explicit_priority: str | None = None
+
+
+def extract_requirements(text: str, default_story: str | None = None) -> list[dict]:
+    out, seen = [], set()
+    story = default_story
+    for line in text.splitlines():
+        sm = re.search(r"Hist[oó]ria\s*[:\-–]?\s*([A-Z][A-Z0-9]+-\d+)", line)
+        if sm:
+            story = sm.group(1)
+        m = REQ_RX.match(line)
+        if not m:
+            continue
+        code = m.group(1).upper().replace("_", "-").replace(" ", "-")
+        if not re.search(r"-\d", code):
+            code = re.sub(r"(\D+)(\d+)", r"\1-\2", code)
+        if code in seen:
+            continue
+        seen.add(code)
+        kind = "acceptance_criterion" if code.startswith("AC") else "business_rule" if code.startswith(("RN", "BR")) else "requirement"
+        out.append({"code": code, "kind": kind, "text": m.group(2).strip(), "story_key": story if kind == "acceptance_criterion" else None})
+    return out
+
+
+def structure_plan(plan_text: str, requirements: list[dict]) -> dict:
+    """Transforma texto livre do usuário + requisitos extraídos em suítes e casos estruturados."""
+    suites: list[dict] = []
+    current_suite = None
+    current_case: DraftCase | None = None
+    n = 0
+
+    def new_suite(name: str):
+        nonlocal current_suite
+        current_suite = {"code": f"S{len(suites) + 1}", "name": name.strip(), "cases": []}
+        suites.append(current_suite)
+
+    for raw in plan_text.splitlines():
+        line = raw.rstrip()
+        if not line.strip():
+            continue
+        sm = SUITE_RX.match(line)
+        if sm:
+            new_suite(sm.group(1))
+            current_case = None
+            continue
+        if REQ_RX.match(line):   # linhas de requisito/regra/critério não são casos
+            continue
+        cm = CASE_RX.match(line)
+        if cm and not STEP_RX.match(line):
+            if current_suite is None:
+                new_suite("Geral")
+            n += 1
+            code = cm.group(1).upper() if cm.group(1) else f"CT-{n:03d}"
+            title = cm.group(2).strip()
+            current_case = DraftCase(code=code, title=title)
+            current_case.requirement_codes = [c.upper() for c in re.findall(r"\b(?:REQ|RN|AC|RF)-\d+\b", title, re.I)]
+            current_suite["cases"].append(current_case)
+            continue
+        st = STEP_RX.match(line)
+        if st and current_case is not None:
+            body = st.group(1).strip()
+            low = body.lower()
+            if low.startswith(("esperado:", "resultado esperado:")):
+                current_case.expected = body.split(":", 1)[1].strip()
+                continue
+            if low.startswith("modo:"):
+                current_case.exec_mode = body.split(":", 1)[1].strip().lower()
+                continue
+            if low.startswith("tipo:") or low.startswith("tipos:"):
+                current_case.explicit_kinds += [KIND_ALIASES.get(_norm(k), _norm(k)) for k in body.split(":", 1)[1].split(",") if k.strip()]
+                continue
+            if low.startswith("prioridade:"):
+                current_case.explicit_priority = {"alta": "high", "média": "medium", "media": "medium", "baixa": "low"}.get(
+                    body.split(":", 1)[1].strip().lower(), "medium")
+                continue
+            if low.startswith("rastreia:"):
+                current_case.requirement_codes += [c.strip().upper() for c in body.split(":", 1)[1].split(",")]
+                continue
+            parsed = parse_step(body)
+            current_case.steps.append({"action": body, "parsed": parsed})
+
+    # requisitos sem caso explícito viram casos (agente executa a partir da descrição quando não há passos)
+    covered = {c for s in suites for case in s["cases"] for c in case.requirement_codes}
+    pending = [r for r in requirements if r["code"] not in covered]
+    if pending:
+        new_suite("Cobertura de requisitos")
+        for r in pending:
+            n += 1
+            current_suite["cases"].append(DraftCase(code=f"CT-{n:03d}", title=f"{r['code']} · {r['text'][:120]}",
+                                                    requirement_codes=[r["code"]], exec_mode="agent",
+                                                    expected=r["text"]))
+
+    for s in suites:
+        for c in s["cases"]:
+            low = (c.title + " " + (c.expected or "")).lower()
+            kinds = {"positive"}
+            if any(h in low for h in NEGATIVE_HINTS):
+                kinds = {"negative"}
+            if any(st["parsed"] and st["parsed"]["kind"] == "api" for st in c.steps):
+                kinds.add("api")
+            if "smoke" in s["name"].lower():
+                kinds.add("smoke")
+            kinds.add("regression")
+            if c.explicit_kinds:
+                kinds = set(c.explicit_kinds) | {"regression"}
+                if any(st["parsed"] and st["parsed"]["kind"] == "api" for st in c.steps):
+                    kinds.add("api")
+            c.kinds = sorted(kinds)
+            c.priority = c.explicit_priority or ("high" if kinds & {"negative", "smoke", "security"} else "medium")
+            if c.steps and any(st["parsed"] is None for st in c.steps) and c.exec_mode == "script":
+                c.exec_mode = "hybrid"   # passos livres: o script roda o que entende e o agente cobre o resto
+            elif not c.steps:
+                c.exec_mode = "agent"
+    return {
+        "suites": [{"code": s["code"], "name": s["name"], "cases": [{k: v for k, v in c.__dict__.items() if not k.startswith("explicit_")} for c in s["cases"]]} for s in suites],
+        "stats": {"suites": len(suites), "cases": sum(len(s["cases"]) for s in suites),
+                  "requirements_total": len(requirements),
+                  "requirements_covered": len({c for s in suites for case in s["cases"] for c in case.requirement_codes})},
+    }
+
+
+def judge(case: dict, result: dict, rules: list[str]) -> dict:
+    """Parecer determinístico de aceitação a partir do resultado e das regras aprendidas."""
+    status = result.get("status")
+    if status == "passed" and result.get("autocorrected"):
+        return {"decision": "acceptable", "confidence": 0.86,
+                "rationale": "Passou após localizar o elemento por estratégia alternativa (seletor original quebrou)."}
+    if status == "passed":
+        conf = 0.93 if case.get("expected") else 0.8
+        txt = "Todos os passos e verificações passaram."
+        if rules:
+            txt += f" Regras de aceitação do projeto consideradas: {len(rules)}."
+        return {"decision": "acceptable", "confidence": conf, "rationale": txt}
+    if status in ("failed", "error"):
+        err = (result.get("error") or {}).get("message", "falha em verificação")
+        return {"decision": "not_acceptable", "confidence": 0.95, "rationale": f"Falhou: {err}"}
+    return {"decision": "uncertain", "confidence": 0.5, "rationale": f"Resultado {status}: precisa de revisão humana."}
+
+
+def reanalyze(case: dict, user_decision: str, user_reason: str) -> dict:
+    """Quando o usuário contesta, a regra informada passa a valer; propõe ajustes concretos."""
+    adjustments = []
+    m = re.search(r'"([^"]+)"', user_reason)
+    must_see = m.group(1) if m else None
+    if user_decision == "not_acceptable" and must_see:
+        adjustments.append({"target": "plan_case", "description": f'Nova verificação: texto "{must_see}" deve aparecer',
+                            "step": f'verificar texto "{must_see}"'})
+    elif user_decision == "not_acceptable":
+        adjustments.append({"target": "plan_case", "description": "Critério informado pelo usuário adicionado ao resultado esperado",
+                            "expected_append": user_reason})
+    if case.get("exec_mode") in ("agent", "hybrid"):
+        adjustments.append({"target": "agent_instructions", "description": "Instrução do agente atualizada com o critério do usuário",
+                            "instructions_append": user_reason})
+    return {"agree": True, "decision": user_decision,
+            "rationale": f"Reanalisado com o critério do usuário: {user_reason}. O teste anterior não verificava este ponto.",
+            "rule": user_reason, "adjustments": adjustments}
