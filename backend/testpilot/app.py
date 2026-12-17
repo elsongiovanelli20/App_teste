@@ -28,7 +28,7 @@ from testpilot.security.ratelimit import hook_limiter, login_limiter, mfa_limite
 from testpilot.services import identity
 
 log = logging.getLogger("testpilot")
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024          # fontes (documentos, vídeos curtos)
 MAX_EVIDENCE_BYTES = 300 * 1024 * 1024        # evidências do runner (vídeo/trace)
 EVIDENCE_KINDS = {"screenshot", "video", "log", "har", "trace", "dom", "json", "other"}
@@ -326,10 +326,16 @@ def create_app(*, start_background: bool = True) -> FastAPI:
             return {"jobs": [], "license": license_manager.status}
         jobs = await queue.lease(target="runner", worker=m["code"], capabilities=m["capabilities"],
                                  limit=max(0, int(body.get("slots", 1))), lease_seconds=s.runner_lease_seconds)
+        agent_cfg = None
         for j in jobs:
             if j["payload"].get("mode") == "agent":
                 license_manager.ensure_module("agents")
+                if agent_cfg is None:
+                    async with connection() as conn:
+                        agent_cfg = await conn.fetchval("SELECT value FROM core.settings WHERE key='agents'") or {}
+        extra = {"guardrails": agent_cfg, "engine": (agent_cfg or {}).get("engine", "builtin")} if agent_cfg is not None else {}
         return jsonable({"jobs": [{"id": j["id"], "kind": j["kind"], "attempt": j["attempts"], **j["payload"],
+                                   **(extra if j["payload"].get("mode") == "agent" else {}),
                                    "modules": license_manager.current.claims.modules} for j in jobs]})
 
     @app.post("/api/runner/jobs/{job_id}/extend")

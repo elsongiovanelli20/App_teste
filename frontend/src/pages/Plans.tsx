@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, fmtDate } from "../api";
-import { Card, Chip, Modal, Page, ProjectSelect, Status, useAction, useApp, useCap } from "../ui";
+import { Card, Chip, Icon, Modal, Page, Status, useAction, useApp, useCap } from "../ui";
 import { Clarify } from "./Knowledge";
 
 export function PlansPage({ openGenerate = false }: { openGenerate?: boolean }) {
@@ -12,12 +12,12 @@ export function PlansPage({ openGenerate = false }: { openGenerate?: boolean }) 
   const folders = useCap<any[]>("folders.list", { project_id: projectId }, { deps: [projectId] });
   const plans = useCap<any[]>("plans.list", { project_id: projectId, folder_id: folder, status: flt.status || null, search: flt.search || null, tag: flt.tag || null, mode: flt.mode || null },
     { deps: [projectId, folder] });
-  const sources = useCap<any[]>(gen && projectId ? "sources.list" : null, { project_id: projectId }, { deps: [gen] });
-  const [g, setG] = useState({ name: "", ids: [] as number[], newFolder: "" });
-  const [needs, setNeeds] = useState<any>(null);
-  return <Page kicker="Biblioteca" title="Planos de teste" actions={<><ProjectSelect />
+  const { panel } = useApp();
+  const openGen = () => projectId && panel({ title: "Gerar plano de testes com IA", width: "md", body: <GeneratePlan projectId={projectId} folderId={folder} /> });
+  useEffect(() => { if (gen && projectId) { const t = setTimeout(openGen, 0); setGen(false); return () => clearTimeout(t); } }, [gen, projectId]);
+  return <Page kicker="Planejar" title="Planos de teste" actions={<>
     <button className="btn" onClick={async () => { const n = prompt("Nome da pasta"); if (n) { await run(() => api.cap("folders.create", { name: n, parent_id: folder, project_id: projectId }), "Pasta criada"); folders.reload(); } }}>Nova pasta</button>
-    <button className="btn p" onClick={() => setGen(true)}>+ Gerar plano com IA</button></>}>
+    <button className="btn p" disabled={!projectId} onClick={openGen}><Icon name="spark" />Gerar plano com IA</button></>}>
     <div className="inline">
       <input type="search" placeholder="Buscar por nome…" value={flt.search} onChange={e => setFlt({ ...flt, search: e.target.value })} style={{ flex: "1 1 240px", width: "auto" }} aria-label="Buscar planos" />
       <select value={flt.status} onChange={e => setFlt({ ...flt, status: e.target.value })} style={{ width: 180 }} aria-label="Status"><option value="">Status: todos</option>
@@ -34,8 +34,8 @@ export function PlansPage({ openGenerate = false }: { openGenerate?: boolean }) 
       </Card>
       <Card style={{ flex: "4 1 560px" }}>
         <div className="scroll"><table><thead><tr><th>Plano</th><th>Versão</th><th>Status</th><th>Casos</th><th>Modo</th><th>Última execução</th><th>Responsável</th><th>Atualizado</th></tr></thead><tbody>
-          {(plans.data ?? []).map(p => <tr key={p.id} className="click" onClick={() => location.hash = `#/planos/${p.id}`}>
-            <td><a href={`#/planos/${p.id}`}><b>{p.name}</b></a><div className="sub" style={{ margin: 0 }}>{p.folder?.replace(/\./g, " / ")} {p.tags.map((t: string) => <Chip key={t}>{t}</Chip>)}</div></td>
+          {(plans.data ?? []).map(p => <tr key={p.id} className="click" onClick={() => openPlan(panel, p.id, p.name)}>
+            <td><b>{p.name}</b><div className="sub" style={{ margin: 0 }}>{p.folder?.replace(/\./g, " / ")} {p.tags.map((t: string) => <Chip key={t}>{t}</Chip>)}</div></td>
             <td className="mono">{p.current_version ?? p.latest_version}{p.latest_version !== p.current_version && p.current_version ? ` (+${p.latest_version})` : ""}</td>
             <td><Status s={p.status} /></td><td>{p.cases}</td><td>{p.default_mode}</td>
             <td>{p.last_execution ? <Status s={p.last_status} label={`${p.last_execution} · ${p.last_summary?.passed ?? 0}/${p.last_summary?.total ?? 0}`} /> : "—"}</td>
@@ -43,29 +43,45 @@ export function PlansPage({ openGenerate = false }: { openGenerate?: boolean }) 
           {!plans.data?.length && <tr><td colSpan={8} className="empty">Nenhum plano. Use “Gerar plano com IA”.</td></tr>}</tbody></table></div>
       </Card>
     </div>
-    {gen && <Modal title="Gerar plano de testes com IA" onClose={() => setGen(false)}>
-      <p className="sub" style={{ margin: 0 }}>A IA estrutura o plano a partir das fontes processadas (pode vir sem estrutura) e cria uma versão para você revisar e aprovar.</p>
-      <label className="f">Nome do plano<input value={g.name} onChange={e => setG({ ...g, name: e.target.value })} placeholder="Contas a Pagar" /></label>
-      <div className="lbl">Fontes usadas (nenhuma marcada = todas)</div>
-      <div className="stack" style={{ maxHeight: 220, overflow: "auto" }}>{(sources.data ?? []).filter(s => s.status === "ready").map(s => <label key={s.id} className="inline">
-        <input type="checkbox" checked={g.ids.includes(s.id)} onChange={e => setG({ ...g, ids: e.target.checked ? [...g.ids, s.id] : g.ids.filter(i => i !== s.id) })} />{s.title} <Chip>{s.kind}</Chip></label>)}</div>
-      {needs && <div className="msg warn">{needs.message}</div>}
-      {needs && projectId && <Clarify projectId={projectId} compact />}
-      <div className="inline"><button className="btn p" disabled={busy || !g.name} onClick={async () => {
-        const r = await run(() => api.cap("plans.generate", { project_id: projectId, name: g.name, source_ids: g.ids.length ? g.ids : null, folder_id: folder }));
-        if (r?.needs_clarification) { setNeeds(r); return; }
-        if (r) { location.hash = `#/planos/${r.plan_id}`; }
-      }}>{busy ? "Estruturando…" : needs ? "Tentar de novo" : "Gerar plano"}</button>
-      {needs && <button className="btn" disabled={busy} onClick={async () => {
-        const r = await run(() => api.cap("plans.generate", { project_id: projectId, name: g.name, source_ids: g.ids.length ? g.ids : null, folder_id: folder, ignore_gaps: true }));
-        if (r?.plan_id) location.hash = `#/planos/${r.plan_id}`;
-      }}>Gerar mesmo assim (assumir o que falta)</button>}</div>
-    </Modal>}
   </Page>;
 }
 
+// Abre o detalhe do plano no painel lateral (sem sair do menu atual)
+export function openPlan(panel: (p: any) => void, id: number, name?: string) {
+  panel({ title: name ?? "Plano de teste", width: "xl", href: `#/planos/${id}`, body: <PlanDetail id={id} /> });
+}
+
+// Geração de plano com IA (usada nos Planos, nas Fontes e na Visão geral)
+export function GeneratePlan({ projectId, folderId = null, name = "" }: { projectId: number; folderId?: number | null; name?: string }) {
+  const { busy, run } = useAction();
+  const { panel } = useApp();
+  const sources = useCap<any[]>("sources.list", { project_id: projectId }, { deps: [projectId] });
+  const [g, setG] = useState({ name, ids: [] as number[] });
+  const [needs, setNeeds] = useState<any>(null);
+  const ready = (sources.data ?? []).filter(s => s.status === "ready");
+  const done = (r: any) => { if (r?.plan_id) openPlan(panel, r.plan_id, g.name); };
+  return <div className="stack">
+    <p className="sub" style={{ margin: 0 }}>A IA estrutura o plano a partir das fontes processadas (pode vir sem estrutura) e cria uma versão para você revisar e aprovar.</p>
+    <label className="f">Nome do plano<input value={g.name} onChange={e => setG({ ...g, name: e.target.value })} placeholder="Contas a Pagar" autoFocus /></label>
+    <div className="lbl">Fontes usadas (nenhuma marcada = todas)</div>
+    <div className="checklist">{ready.map(s => <label key={s.id} className="inline">
+      <input type="checkbox" checked={g.ids.includes(s.id)} onChange={e => setG({ ...g, ids: e.target.checked ? [...g.ids, s.id] : g.ids.filter(i => i !== s.id) })} />{s.title} <Chip>{s.kind}</Chip></label>)}
+      {sources.data && !ready.length && <div className="msg info">Nenhuma fonte processada ainda. Adicione documentos em <b>Fontes</b>.</div>}</div>
+    {needs && <div className="msg warn">{needs.message}</div>}
+    {needs && <Clarify projectId={projectId} compact />}
+    <div className="inline"><button className="btn p" disabled={busy || !g.name} onClick={async () => {
+      const r = await run(() => api.cap("plans.generate", { project_id: projectId, name: g.name, source_ids: g.ids.length ? g.ids : null, folder_id: folderId }));
+      if (r?.needs_clarification) { setNeeds(r); return; }
+      done(r);
+    }}>{busy ? "Estruturando…" : needs ? "Tentar de novo" : "Gerar plano"}</button>
+      {needs && <button className="btn" disabled={busy} onClick={async () => {
+        done(await run(() => api.cap("plans.generate", { project_id: projectId, name: g.name, source_ids: g.ids.length ? g.ids : null, folder_id: folderId, ignore_gaps: true })));
+      }}>Gerar mesmo assim (assumir o que falta)</button>}</div>
+  </div>;
+}
+
 export function PlanDetail({ id }: { id: number }) {
-  const { can } = useApp();
+  const { can, panel } = useApp();
   const { busy, run } = useAction();
   const [vid, setVid] = useState<number | null>(null);
   const p = useCap("plans.get", { plan_id: id, version_id: vid }, { deps: [id, vid] });
@@ -84,7 +100,7 @@ export function PlanDetail({ id }: { id: number }) {
       <select value={vid ?? v.id} onChange={e => setVid(Number(e.target.value))} style={{ width: 200 }} aria-label="Versão">{d.versions.map((x: any) => <option key={x.id} value={x.id}>{x.label} · {x.status}</option>)}</select>
       {d.versions.length > 1 && <button className="btn" onClick={async () => setCmp(await api.cap("plans.compare", { version_a: d.versions[1].id, version_b: d.versions[0].id }))}>Comparar versões</button>}
       {!approved && can("plans.approve") && <button className="btn p" disabled={busy} onClick={async () => { const r = await run(() => api.cap("plans.approve", { plan_id: id, version_id: v.id })); if (r) { setAsk(r); p.reload(); } }}>Aprovar {v.label}</button>}
-      {approved && <a className="btn" href={`#/codigo/${v.id}`}>Código gerado</a>}
+      {approved && <button className="btn" onClick={() => panel({ title: `Código gerado · ${d.name}`, width: "xl", href: `#/codigo/${v.id}`, body: <CodePage versionId={v.id} /> })}><Icon name="cpu" />Código gerado</button>}
       {(approved || d.current_version_id) && <button className="btn p" onClick={() => setExec(true)}>Executar</button>}
     </>}>
     <div className="inline"><Status s={v.status} />{d.coverage?.uncovered?.length > 0 && <Chip kind="warn">sem caso: {d.coverage.uncovered.join(", ")}</Chip>}</div>

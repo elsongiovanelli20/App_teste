@@ -8,9 +8,39 @@ type Ctx = {
   me: Me; license: License; projectId: number | null; setProjectId: (id: number | null) => void;
   projects: any[]; reloadProjects: () => void; toast: (m: string, err?: boolean) => void; can: (p: string) => boolean; has: (m: string) => boolean;
   refreshLicense: () => void;
+  panel: (p: PanelSpec | null) => void;
 };
 export const AppCtx = createContext<Ctx>(null as unknown as Ctx);
 export const useApp = () => useContext(AppCtx);
+
+// ---------- painel lateral (abre configuração, edição e detalhe sem trocar de menu) ----------
+export type PanelSpec = { title: string; sub?: ReactNode; body: ReactNode; width?: "md" | "lg" | "xl"; href?: string };
+export const InPanel = createContext(false);
+export function Drawer({ spec, onClose }: { spec: PanelSpec; onClose: () => void }) {
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", h);
+    document.body.style.overflow = "hidden";
+    return () => { window.removeEventListener("keydown", h); document.body.style.overflow = ""; };
+  }, [onClose]);
+  return <div className="drawer-bg" onMouseDown={e => e.target === e.currentTarget && onClose()}>
+    <aside className={`drawer ${spec.width ?? "lg"}`} role="dialog" aria-modal="true" aria-label={spec.title}>
+      <header className="drawer-h">
+        <div style={{ minWidth: 0 }}><h2>{spec.title}</h2>{spec.sub && <div className="sub" style={{ margin: "2px 0 0" }}>{spec.sub}</div>}</div>
+        <div className="inline" style={{ flexWrap: "nowrap" }}>
+          {spec.href && <a className="btn sm ghost" href={spec.href} onClick={onClose} title="Abrir na página do menu">Abrir em tela cheia</a>}
+          <button className="iconbtn light" onClick={onClose} aria-label="Fechar painel">×</button></div>
+      </header>
+      <div className="drawer-b"><InPanel.Provider value={true}>{spec.body}</InPanel.Provider></div>
+    </aside>
+  </div>;
+}
+
+// ---------- abas ----------
+export function Tabs({ tabs, value, onChange }: { tabs: [string, string, IconName?][]; value: string; onChange: (v: string) => void }) {
+  return <div className="tabs" role="tablist">{tabs.map(([k, l, ic]) => <button key={k} role="tab" aria-selected={value === k}
+    className={value === k ? "on" : ""} onClick={() => onChange(k)}>{ic && <Icon name={ic} size={15} />}{l}</button>)}</div>;
+}
 
 // ---------- dados ----------
 export function useCap<T = any>(name: string | null, args: Record<string, unknown> = {}, opts: { poll?: number; deps?: unknown[] } = {}) {
@@ -70,17 +100,22 @@ export function Kpi({ label, value, detail, tone }: { label: string; value: Reac
 }
 
 export function Page({ kicker, title, sub, actions, children }: { kicker?: string; title: string; sub?: ReactNode; actions?: ReactNode; children: ReactNode }) {
+  const inPanel = useContext(InPanel);
+  if (inPanel) return <div className="stack" style={{ gap: 16 }}>
+    {(actions || sub) && <div className="panel-bar">{sub && <div className="sub" style={{ margin: 0, flex: "1 1 260px" }}>{sub}</div>}
+      {actions && <div className="inline">{actions}</div>}</div>}
+    {children}</div>;
   return <>
-    <header className="head"><div>{kicker && <div className="lbl">{kicker}</div>}<h1 style={{ marginTop: 4 }}>{title}</h1>{sub && <div className="sub">{sub}</div>}</div>
-      {actions && <div className="inline">{actions}</div>}</header>
+    <header className="head"><div style={{ minWidth: 0 }}>{kicker && <div className="lbl">{kicker}</div>}<h1 style={{ marginTop: 4 }}>{title}</h1>{sub && <div className="sub">{sub}</div>}</div>
+      {actions && <div className="inline head-actions">{actions}</div>}</header>
     {children}
   </>;
 }
 
 export function Card({ title, actions, children, className = "", style }: { title?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string; style?: React.CSSProperties }) {
   return <section className={`card ${className}`} style={style}>
-    {(title || actions) && <div className="inline" style={{ justifyContent: "space-between", padding: "14px 16px 0" }}><h2>{title}</h2>{actions}</div>}
-    <div style={{ padding: 16 }}>{children}</div>
+    {(title || actions) && <div className="card-h"><h2>{title}</h2>{actions && <div className="inline">{actions}</div>}</div>}
+    <div className="card-b">{children}</div>
   </section>;
 }
 
@@ -97,13 +132,52 @@ export function Loading({ what = "Carregando", rows = 3 }: { what?: string; rows
 }
 export function ErrorBox({ e }: { e: ApiError | null }) { return e ? <div className="msg bad">{e.message}</div> : null; }
 
+// Projeto ativo: um botão com o projeto atual; a troca é feita em cards (painel), não num combobox
 export function ProjectSelect({ allowAll = false }: { allowAll?: boolean }) {
-  const { projects, projectId, setProjectId } = useApp();
-  return <label className="inline" style={{ fontSize: 13 }}><span className="sr">Projeto</span>
-    <select value={projectId ?? ""} onChange={e => setProjectId(e.target.value ? Number(e.target.value) : null)} style={{ width: 240 }}>
-      {allowAll && <option value="">Todos os projetos</option>}
-      {projects.map(p => <option key={p.id} value={p.id}>{p.name} ({p.key})</option>)}
-    </select></label>;
+  const { projects, projectId, panel } = useApp();
+  const p = projects.find(x => x.id === projectId);
+  return <button className="projchip" onClick={() => panel({ title: "Trocar de projeto", width: "md", body: <ProjectPicker allowAll={allowAll} /> })}
+    aria-label={`Projeto ativo: ${p?.name ?? "todos"}. Trocar`}>
+    <span className="projdot" style={{ background: p ? projColor(p.key) : "var(--muted2)" }}>{p ? p.key.slice(0, 2) : "∗"}</span>
+    <span className="pc-t"><small>Projeto</small><b>{p ? p.name : allowAll ? "Todos os projetos" : "Escolha um projeto"}</b></span>
+    <Icon name="swap" size={14} /></button>;
+}
+
+export function projColor(key: string) {
+  const hues = [243, 199, 160, 28, 330, 270, 12, 186];
+  let h = 0; for (const ch of key) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return `hsl(${hues[h % hues.length]} 70% 52%)`;
+}
+
+const APP_TYPE: Record<string, string> = { web: "Web", desktop: "Desktop", api: "API", mobile: "Mobile", mixed: "Misto", sap_gui: "SAP GUI" };
+export const appTypeLabel = (t?: string) => APP_TYPE[t ?? ""] ?? t ?? "—";
+
+export function ProjectCard({ p, active, onOpen, actions }: { p: any; active?: boolean; onOpen: () => void; actions?: ReactNode }) {
+  return <article className={`pcard ${active ? "on" : ""}`}>
+    <button className="pcard-main" onClick={onOpen} aria-pressed={active}>
+      <span className="projdot lg" style={{ background: projColor(p.key) }}>{p.key.slice(0, 2)}</span>
+      <span style={{ minWidth: 0, flex: 1 }}><b className="pcard-name">{p.name}</b>
+        <span className="inline" style={{ gap: 6, marginTop: 4 }}><span className="chip nt">{p.key}</span><span className="chip info">{appTypeLabel(p.app_type)}</span>
+          {active && <span className="chip ok">ativo</span>}</span></span>
+    </button>
+    <div className="pcard-stats"><span><b>{p.plans ?? 0}</b> planos</span><span>última execução <b>{p.last_execution_at ? new Date(p.last_execution_at).toLocaleDateString("pt-BR") : "—"}</b></span></div>
+    {actions && <div className="pcard-actions">{actions}</div>}
+  </article>;
+}
+
+function ProjectPicker({ allowAll }: { allowAll: boolean }) {
+  const { projects, projectId, setProjectId, panel } = useApp();
+  const [q, setQ] = useState("");
+  const list = projects.filter(p => `${p.name} ${p.key}`.toLowerCase().includes(q.toLowerCase()));
+  const pick = (id: number | null) => { setProjectId(id); panel(null); };
+  return <div className="stack">
+    {projects.length > 5 && <input type="search" placeholder="Buscar projeto…" value={q} onChange={e => setQ(e.target.value)} autoFocus aria-label="Buscar projeto" />}
+    {allowAll && <button className={`pcard-row ${projectId === null ? "on" : ""}`} onClick={() => pick(null)}>
+      <span className="projdot" style={{ background: "var(--muted2)" }}>∗</span><b>Todos os projetos</b></button>}
+    <div className="pgrid sm">{list.map(p => <ProjectCard key={p.id} p={p} active={p.id === projectId} onOpen={() => pick(p.id)} />)}</div>
+    {!list.length && <div className="empty">Nenhum projeto encontrado.</div>}
+    <a className="btn" href="#/" onClick={() => panel(null)}>Gerenciar projetos</a>
+  </div>;
 }
 
 export function Logo({ size = 30 }: { size?: number }) {
@@ -148,10 +222,19 @@ const P: Record<string, string> = {
   menu: "M4 6h16M4 12h16M4 18h16",
   logout: "M15 4h3.5A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5H15M10 16l-4-4 4-4M6 12h10",
   check: "M5 12.5 10 17 19 7",
+  swap: "M7 4 3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7",
+  plus: "M12 5v14M5 12h14",
+  edit: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
+  eye: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+  upload: "M12 16V5M7.5 9.5 12 5l4.5 4.5M5 20h14",
+  globe: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18",
+  chevron: "M9 6l6 6-6 6",
+  bell: "M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0",
   user: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21v-1a8 8 0 0 1 16 0v1",
 };
 export type IconName = keyof typeof P;
 export function Icon({ name, size = 16, className }: { name: IconName; size?: number; className?: string }) {
+  if (!P[name]) return null;
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round"
     strokeLinejoin="round" aria-hidden="true" className={className}><path d={P[name]} /></svg>;
 }

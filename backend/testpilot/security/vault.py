@@ -44,7 +44,12 @@ def load_or_create_master_key(path: Path) -> bytes:
     if _master:
         return _master
     if path.exists():
-        raw = path.read_bytes()
+        try:
+            raw = path.read_bytes()
+        except PermissionError:
+            raise RuntimeError(
+                f"Sem permissão para ler {path}. A conta que roda o servidor precisa de leitura nesse arquivo. "
+                f'Como administrador: icacls "{path}" /grant "<conta do serviço>:R"') from None
         _master = _dpapi(raw, protect=False) if os.name == "nt" else raw
     else:
         key = AESGCM.generate_key(bit_length=256)
@@ -54,12 +59,35 @@ def load_or_create_master_key(path: Path) -> bytes:
             os.chmod(path, 0o600)
         else:
             # DPAPI de escopo da máquina: qualquer conta local que LEIA o arquivo consegue decifrá-lo.
-            # Por isso o arquivo fica restrito a Administradores e SYSTEM (SIDs, independe do idioma do Windows).
-            import subprocess
-            subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r", "*S-1-5-32-544:F", "*S-1-5-18:F"],
-                           capture_output=True, check=False)
+            # Por isso o arquivo fica restrito a Administradores, SYSTEM e a conta que roda o servidor
+            # (SIDs, independe do idioma do Windows). Sem a conta do serviço, ele não leria a própria chave.
+            restrict_key_file(path)
         _master = key
     return _master
+
+
+def _current_sid() -> str | None:
+    import subprocess
+    try:
+        out = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True, timeout=15).stdout.strip()
+        sid = out.rsplit(",", 1)[-1].strip().strip('"')
+        return sid if sid.startswith("S-1-") else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def restrict_key_file(path: Path) -> None:
+    import subprocess
+    grants = ["*S-1-5-32-544:F", "*S-1-5-18:F"]
+    sid = _current_sid()
+    if sid:
+        grants.append(f"*{sid}:F")
+    else:   # sem SID não restringe: melhor herdar a ACL da pasta do que travar o próprio serviço
+        return
+    args = ["icacls", str(path), "/inheritance:r"]
+    for g in grants:
+        args += ["/grant:r", g]
+    subprocess.run(args, capture_output=True, check=False)
 
 
 def set_master_key_for_tests(key: bytes) -> None:

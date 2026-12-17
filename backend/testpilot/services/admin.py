@@ -37,7 +37,34 @@ async def license_history(ctx: Ctx) -> list[dict]:
 
 
 # ---------------- configurações ----------------
-SETTING_KEYS = {"paths", "evidence", "execution", "ai_policy", "queue_priority"}
+SETTING_KEYS = {"paths", "evidence", "execution", "ai_policy", "queue_priority", "agents"}
+AGENT_ENGINES = {"builtin", "picoclaw"}
+
+
+def _validate_agents(value: dict) -> dict:
+    """Motor e limites dos agentes: valores fora da faixa seriam um jeito fácil de desligar os limites."""
+    out: dict = {}
+    if "engine" in value:
+        if value["engine"] not in AGENT_ENGINES:
+            raise AppError("bad_setting", "Motor do agente: builtin ou picoclaw")
+        out["engine"] = value["engine"]
+    for k, lo, hi in (("max_minutes", 1, 240), ("max_actions_per_step", 1, 100), ("max_actions_total", 1, 2000)):
+        if k in value:
+            try:
+                n = int(value[k])
+            except (TypeError, ValueError):
+                raise AppError("bad_setting", f"{k}: número inteiro") from None
+            if not lo <= n <= hi:
+                raise AppError("bad_setting", f"{k}: entre {lo} e {hi}")
+            out[k] = n
+    if "approval_for" in value:
+        words = value["approval_for"]
+        if isinstance(words, str):
+            words = [w.strip() for w in words.split(",")]
+        if not isinstance(words, list) or len(words) > 50:
+            raise AppError("bad_setting", "approval_for: lista de até 50 palavras")
+        out["approval_for"] = [str(w).strip()[:60] for w in words if str(w).strip()]
+    return out
 
 
 @capability("settings.get", permission="projects.read")
@@ -55,9 +82,13 @@ async def settings_set(ctx: Ctx, key: str, value: dict) -> dict:
         raise AppError("bad_setting", f"Configuração desconhecida: {key}")
     if key == "ai_policy" and value.get("allow_cloud"):
         license_manager.ensure_module("cloud_ai")
+    if key == "agents":
+        license_manager.ensure_module("agents")
+        value = _validate_agents(value)
     async with connection() as conn:
-        return await conn.fetchval("UPDATE core.settings SET value = value || $2, updated_by=$3, updated_at=now() "
-                                   "WHERE key=$1 RETURNING value", key, value, ctx.principal.user_id)
+        return await conn.fetchval("INSERT INTO core.settings (key, value, updated_by) VALUES ($1, $2, $3) "
+                                   "ON CONFLICT (key) DO UPDATE SET value = core.settings.value || EXCLUDED.value, "
+                                   "updated_by=EXCLUDED.updated_by, updated_at=now() RETURNING value", key, value, ctx.principal.user_id)
 
 
 async def root_dir() -> Path:

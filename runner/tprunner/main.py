@@ -24,7 +24,7 @@ from pathlib import Path
 
 import httpx
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 
 
 def load_config() -> dict:
@@ -335,7 +335,10 @@ class Runner:
                     elif ev["type"] == "evidence_file" and ev["path"] not in uploaded:
                         uploaded.add(ev["path"])
                         try:
-                            self.evidence(cr, ev["kind"], Path(ev["path"]))
+                            ep = Path(ev["path"]).resolve()
+                            if not ep.is_relative_to(run_dir.resolve()) or not ep.is_file():   # só arquivos desta execução
+                                continue
+                            self.evidence(cr, ev["kind"], ep)
                         except Exception:  # noqa: BLE001
                             pass
                 if batch:

@@ -5,11 +5,11 @@ RequestExecutionLevel admin
 !include "MUI2.nsh"
 
 !define APP "Orqion Qortex - Gerador de Licenças"
-!define VER "1.2.0"
+!define VER "1.2.1"
 Name "${APP}"
 OutFile "..\dist\OrqionQortex-GeradorLicencas-Setup-${VER}.exe"
 InstallDir "$PROGRAMFILES64\Orqion Qortex Gerador de Licencas"
-VIProductVersion "1.2.0.0"
+VIProductVersion "1.2.1.0"
 VIAddVersionKey "ProductName" "${APP}"
 VIAddVersionKey "FileVersion" "${VER}"
 VIAddVersionKey "FileDescription" "Instalador do Gerador de Licenças"

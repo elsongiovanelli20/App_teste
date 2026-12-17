@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, fmtDate } from "../api";
-import { Card, Chip, Modal, Page, ProjectSelect, Status, useAction, useApp, useCap } from "../ui";
+import { Card, Chip, Modal, Page, Status, useAction, useApp, useCap } from "../ui";
 
 const COLORS = [["#DBEAFE", "#257de0"], ["#FFEDD5", "#f47230"], ["#CCFBF1", "#00b894"], ["#F3E8FF", "#7C3AED"]];
 const TRIGGERS: Record<string, string> = { cron: "Horário", push: "Push no Git", pull_request: "Pull request", deploy_bpm: "Deploy do processo BPM", release: "Calendário de release", manual: "Manual" };
@@ -26,7 +26,7 @@ export function SchedulesPage() {
   const t0 = Date.now(), span = 72 * 3600e3;
   return <Page kicker={`${projects.length} projetos · ${list.data?.length ?? 0} agendamentos`} title="Agendamentos"
     sub="A IA cria a agenda a partir dos planos aprovados, do Git, do motor BPM e da duração das execuções. Você pode alterar qualquer item."
-    actions={<><label className="inline"><input type="checkbox" checked={all} onChange={e => setAll(e.target.checked)} />Todos os projetos</label><ProjectSelect />
+    actions={<><label className="inline"><input type="checkbox" checked={all} onChange={e => setAll(e.target.checked)} />Todos os projetos</label>
       <button className="btn" disabled={busy} onClick={async () => { const r = await run(() => api.cap("schedules.suggest", { project_id: all ? null : projectId })); if (r) { reload(); } }}>Pedir à IA para montar a agenda</button>
       <button className="btn p" onClick={() => setCreating(true)}>+ Novo agendamento</button></>}>
     {(conf.data ?? []).map(c => <div key={c.id} className="msg warn inline" style={{ justifyContent: "space-between" }}>

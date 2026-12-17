@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, fileUrl, fmtDate, openProtected } from "../api";
-import { Card, Chip, Modal, Page, ProjectSelect, Status, useAction, useApp, useCap } from "../ui";
+import { Card, Chip, Icon, Modal, Page, Status, useAction, useApp, useCap } from "../ui";
+import { GeneratePlan } from "./Plans";
 
 const KINDS: [string, string, string][] = [
   ["user_story", "Histórias e critérios de aceite", "Jira, Azure DevOps · cada critério vira caso"], ["bpmn", "Processos BPM", "BPMN 2.0 exportado do motor"],
@@ -26,39 +27,60 @@ export function NewProject({ onClose }: { onClose: () => void }) {
   </Modal>;
 }
 
-export function Sources() {
-  const { projectId, projects } = useApp();
-  const [newProj, setNewProj] = useState(false);
-  const [txt, setTxt] = useState<{ title: string; content: string; kind: string } | null>(null);
+// Envio de fontes (arrastar arquivos, colar texto por tipo); usado na página e no painel
+export function AddSources({ projectId, onAdded }: { projectId: number; onAdded?: () => void }) {
+  const { panel, has } = useApp();
   const { busy, run } = useAction();
-  const src = useCap<any[]>(projectId ? "sources.list" : null, { project_id: projectId }, { poll: 3000, deps: [projectId] });
-  const ks = useCap(projectId ? "knowledge.summary" : null, { project_id: projectId }, { poll: 6000, deps: [projectId] });
+  const [txt, setTxt] = useState<{ title: string; content: string; kind: string } | null>(null);
+  const [drag, setDrag] = useState(false);
   const upload = async (files: FileList | null, kind?: string) => {
-    if (!files || !projectId) return;
+    if (!files) return;
     for (const file of Array.from(files)) {
       const fd = new FormData(); fd.append("project_id", String(projectId)); fd.append("file", file); if (kind) fd.append("kind", kind);
       await run(() => api.upload("/api/sources/upload", fd), `${file.name} enviado`);
     }
-    src.reload();
+    onAdded?.();
   };
-  return <Page kicker="Projeto" title="Fontes de conhecimento do app" actions={<><ProjectSelect /><button className="btn" onClick={() => setNewProj(true)}>+ Novo projeto</button>
-    {projectId ? <a className="btn p" href="#/planos/gerar">Gerar plano de testes</a> : <button className="btn p" disabled title="Crie um projeto primeiro">Gerar plano de testes</button>}</>}>
+  return <div className="stack">
+    <label className={`dropzone ${drag ? "over" : ""}`} onDragOver={e => { e.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)}
+      onDrop={e => { e.preventDefault(); setDrag(false); upload(e.dataTransfer.files); }}>
+      <Icon name="upload" size={26} />
+      <b style={{ fontSize: 15 }}>{busy ? "Enviando…" : "Arraste arquivos ou clique para selecionar"}</b>
+      <span className="sub" style={{ margin: 0 }}>A IA identifica o tipo e extrai requisitos, regras, critérios de aceite e telas.</span>
+      <input type="file" multiple className="sr" onChange={e => upload(e.target.files)} /></label>
+    <div className="kinds">
+      {KINDS.map(([k, t, d]) => <button key={k} className="kind" onClick={() => setTxt({ title: t, content: "", kind: k })}><b>{t}</b><span>{d}</span></button>)}
+    </div>
+    <div className="inline">
+      {has("code_analysis") && <button className="btn" onClick={() => panel({ title: "Repositório Git", sub: "Conexão somente leitura e análise do código-fonte", width: "xl", href: "#/git", body: <GitContent /> })}>
+        <Icon name="git" />Conectar repositório Git</button>}
+      {has("bpm") && <button className="btn" onClick={() => panel({ title: "Importar processo BPMN", width: "xl", href: "#/bpm", body: <BpmContent /> })}><Icon name="flow" />Importar BPMN</button>}
+    </div>
+    {txt && <Modal title={`Adicionar: ${txt.title}`} onClose={() => setTxt(null)}>
+      <p className="sub" style={{ margin: 0 }}>Cole o texto ou envie o arquivo. Para planos e histórias, use códigos como AC-1, RN-22, REQ-030 e passos como “preencher "Campo" com "valor"”.</p>
+      <label className="f">Título<input value={txt.title} onChange={e => setTxt({ ...txt, title: e.target.value })} /></label>
+      <label className="f">Conteúdo<textarea rows={12} value={txt.content} onChange={e => setTxt({ ...txt, content: e.target.value })} /></label>
+      <div className="inline"><button className="btn p" disabled={busy || !txt.content.trim()} onClick={async () => {
+        await run(() => api.cap("sources.add_text", { project_id: projectId, title: txt.title, content: txt.content, kind: txt.kind }), "Fonte enviada"); setTxt(null); onAdded?.();
+      }}>Enviar texto</button>
+        <label className="btn">Enviar arquivo<input type="file" className="sr" onChange={e => { upload(e.target.files, txt.kind); setTxt(null); }} /></label></div>
+    </Modal>}
+  </div>;
+}
+
+export function Sources() {
+  const { projectId, projects, panel } = useApp();
+  const [newProj, setNewProj] = useState(false);
+  const src = useCap<any[]>(projectId ? "sources.list" : null, { project_id: projectId }, { poll: 3000, deps: [projectId] });
+  const ks = useCap(projectId ? "knowledge.summary" : null, { project_id: projectId }, { poll: 6000, deps: [projectId] });
+  return <Page kicker="Preparar" title="Fontes de conhecimento" sub="Tudo o que a IA lê para entender o app: documentos, histórias, prints, vídeos, código e processos."
+    actions={<><button className="btn" onClick={() => setNewProj(true)}><Icon name="plus" />Novo projeto</button>
+    <button className="btn p" disabled={!projectId} onClick={() => panel({ title: "Gerar plano de testes com IA", width: "md", body: <GeneratePlan projectId={projectId!} /> })}><Icon name="spark" />Gerar plano de testes</button></>}>
     {newProj && <NewProject onClose={() => setNewProj(false)} />}
     {!projects.length ? <div className="msg info">Crie o primeiro projeto para começar.</div> : <>
       <div className="row">
         <div className="stack" style={{ flex: "2 1 560px" }}>
-          <Card title="Adicionar fontes">
-            <label style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6, padding: 24, border: "2px dashed var(--accent)", borderRadius: 12, background: "var(--info-bg)", textAlign: "center", cursor: "pointer" }}
-              onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); upload(e.dataTransfer.files); }}>
-              <b style={{ fontSize: 15 }}>Arraste arquivos ou clique para selecionar</b>
-              <span className="sub">A IA identifica o tipo e extrai requisitos, regras, critérios de aceite e telas.</span>
-              <input type="file" multiple className="sr" onChange={e => upload(e.target.files)} /></label>
-            <div className="grid g4" style={{ marginTop: 12 }}>
-              {KINDS.map(([k, t, d]) => <button key={k} className="card" style={{ padding: 12, textAlign: "left", cursor: "pointer", font: "inherit" }}
-                onClick={() => setTxt({ title: t, content: "", kind: k })}><b style={{ display: "block" }}>{t}</b><span className="sub">{d}</span></button>)}
-            </div>
-            <div className="inline" style={{ marginTop: 10 }}><a className="btn" href="#/git">Conectar repositório Git</a><a className="btn" href="#/bpm">Importar BPMN</a></div>
-          </Card>
+          <Card title="Adicionar fontes"><AddSources projectId={projectId!} onAdded={() => src.reload()} /></Card>
           <Card title={`Fontes do projeto (${src.data?.length ?? 0})`}>
             <div className="scroll"><table><thead><tr><th>Tipo</th><th>Título</th><th>Extraído</th><th>IA</th><th>Status</th><th>Enviado</th></tr></thead><tbody>
               {(src.data ?? []).map(s => <tr key={s.id}><td><Chip kind="info">{s.kind}</Chip></td><td>{s.title}{s.error && <div className="sub" style={{ color: "var(--bad)" }}>{s.error}</div>}</td>
@@ -77,34 +99,33 @@ export function Sources() {
           <EnvCard projectId={projectId!} />
         </aside>
       </div>
-      {txt && <Modal title={`Adicionar: ${txt.title}`} onClose={() => setTxt(null)}>
-        <p className="sub" style={{ margin: 0 }}>Cole o texto ou envie o arquivo. Para planos e histórias, use códigos como AC-1, RN-22, REQ-030 e passos como “preencher "Campo" com "valor"”.</p>
-        <label className="f">Título<input value={txt.title} onChange={e => setTxt({ ...txt, title: e.target.value })} /></label>
-        <label className="f">Conteúdo<textarea rows={12} value={txt.content} onChange={e => setTxt({ ...txt, content: e.target.value })} /></label>
-        <div className="inline"><button className="btn p" disabled={busy || !txt.content.trim()} onClick={async () => {
-          await run(() => api.cap("sources.add_text", { project_id: projectId, title: txt.title, content: txt.content, kind: txt.kind }), "Fonte enviada"); setTxt(null); src.reload();
-        }}>Enviar texto</button>
-          <label className="btn">Enviar arquivo<input type="file" className="sr" onChange={e => { upload(e.target.files, txt.kind); setTxt(null); }} /></label></div>
-      </Modal>}
     </>}
   </Page>;
 }
 
 export function GitPage() {
-  const { projectId, has } = useApp();
-  const { busy, run } = useAction();
-  const an = useCap(projectId && has("code_analysis") ? "git.analysis" : null, { project_id: projectId }, { poll: 8000, deps: [projectId] });
-  const [f, setF] = useState({ url: "", branch: "develop", auth_ref: "" });
+  const { has } = useApp();
   if (!has("code_analysis")) return <Page title="Análise do código-fonte"><div className="msg warn">Módulo “Análise de código-fonte” não liberado na licença.</div></Page>;
+  return <Page kicker="Preparar" title="Código-fonte (Git)" sub="A IA lê o repositório (somente leitura) para descobrir telas, componentes, regras e o impacto de cada commit.">
+    <GitContent />
+  </Page>;
+}
+
+export function GitContent() {
+  const { projectId } = useApp();
+  const { busy, run } = useAction();
+  const an = useCap(projectId ? "git.analysis" : null, { project_id: projectId }, { poll: 8000, deps: [projectId] });
+  const [f, setF] = useState({ url: "", branch: "develop", auth_ref: "" });
   const d = an.data;
-  return <Page kicker="Projeto" title="Análise do código-fonte" sub="A IA lê o repositório (somente leitura) para descobrir telas, componentes, regras e o impacto de cada commit." actions={<ProjectSelect />}>
+  if (!projectId) return <div className="msg info">Escolha um projeto.</div>;
+  return <div className="stack">
     <div className="row">
       <Card title="Conexão com o repositório" style={{ flex: "1 1 340px" }}>
         <div className="stack">
           <label className="f">URL do Git (GitLab, GitHub, Azure DevOps, Bitbucket ou caminho local)<input className="mono" value={f.url} onChange={e => setF({ ...f, url: e.target.value })} placeholder={d?.repo?.url ?? "https://git.empresa.local/app.git"} /></label>
           <label className="f">Branch<input value={f.branch} onChange={e => setF({ ...f, branch: e.target.value })} /></label>
           <label className="f">Token (referência no cofre, opcional)<input className="mono" value={f.auth_ref} onChange={e => setF({ ...f, auth_ref: e.target.value })} placeholder="cofre://git/token" /></label>
-          <button className="btn p" disabled={busy || !f.url} onClick={async () => { await run(() => api.cap("git.connect", { project_id: projectId, url: f.url, branch: f.branch, auth_ref: f.auth_ref || null }), "Repositório conectado; análise na fila"); an.reload(); }}>Conectar e analisar</button>
+          <button className="btn p" disabled={busy || !f.url} onClick={async () => { await run(() => api.cap("git.connect", { project_id: projectId, url: f.url, branch: f.branch, auth_ref: f.auth_ref || null }), "Repositório conectado; análise na fila"); an.reload(); }}>{d?.repo ? "Salvar e reanalisar" : "Conectar e analisar"}</button>
           {d?.repo && <div className="sub">Último sync {fmtDate(d.repo.last_synced_at)} · commit <span className="mono">{d.repo.last_commit?.slice(0, 7) ?? "—"}</span></div>}
           <div className="sub">Webhook para disparar testes a cada push/PR: <span className="mono">POST /api/hooks/git/&lt;CHAVE-DO-PROJETO&gt;</span></div>
         </div>
@@ -119,7 +140,7 @@ export function GitPage() {
     </div>
     {d?.commits?.length > 0 && <Card title="Commits recentes"><div className="scroll"><table><thead><tr><th>Commit</th><th>Autor</th><th>Mensagem</th><th>Arquivos</th></tr></thead><tbody>
       {d.commits.map((c: any) => <tr key={c.sha}><td className="mono">{c.sha.slice(0, 7)}</td><td>{c.author}</td><td>{c.message}</td><td className="mono">{c.files.slice(0, 3).join(", ")}{c.files.length > 3 ? ` +${c.files.length - 3}` : ""}</td></tr>)}</tbody></table></div></Card>}
-  </Page>;
+  </div>;
 }
 
 export function MappingPage() {
@@ -131,7 +152,7 @@ export function MappingPage() {
   const runs = useCap<any[]>(projectId ? "mapping.runs" : null, { project_id: projectId }, { poll: 5000, deps: [projectId] });
   const modes = ["live", ...(has("visual_ocr") ? ["image"] : []), ...(has("code_analysis") ? ["code"] : [])];
   return <Page kicker="Projeto" title="Mapeamento do aplicativo" sub="Fontes cruzadas em um único repositório de objetos: navegação no app web, exploração do app desktop (UI Automation), imagens das telas (OCR) e código-fonte. Para cada elemento: id, CSS, XPath, texto, recorte de imagem, ordem de Tab e posição."
-    actions={<><ProjectSelect /><button className="btn p" disabled={busy || !projectId} onClick={async () => { await run(() => api.cap("mapping.start", { project_id: projectId, modes }), "Mapeamento iniciado"); screens.reload(); runs.reload(); }}>Mapear agora</button></>}>
+    actions={<><button className="btn p" disabled={busy || !projectId} onClick={async () => { await run(() => api.cap("mapping.start", { project_id: projectId, modes }), "Mapeamento iniciado"); screens.reload(); runs.reload(); }}>Mapear agora</button></>}>
     {runs.data?.[0] && <div className="msg info">Último mapeamento: <Status s={runs.data[0].status} /> · modos {runs.data[0].modes.join(", ")} · {JSON.stringify(runs.data[0].stats)}</div>}
     <div className="row">
       <Card title={`Telas descobertas (${screens.data?.length ?? 0})`} style={{ flex: "1 1 300px" }}>
@@ -153,12 +174,19 @@ export function MappingPage() {
 }
 
 export function BpmPage() {
-  const { projectId, has } = useApp();
+  const { has } = useApp();
+  if (!has("bpm")) return <Page title="Testes de processo"><div className="msg warn">Módulo “Testes de processo BPM” não liberado na licença.</div></Page>;
+  return <Page kicker="Preparar" title="Processos (BPM)" sub="Importe o BPMN 2.0 (Camunda, Bizagi, Pega, Bonita, jBPM, Flowable…) para calcular os caminhos e planejar a cobertura.">
+    <BpmContent />
+  </Page>;
+}
+
+export function BpmContent() {
+  const { projectId } = useApp();
   const { busy, run } = useAction();
   const [xml, setXml] = useState("");
   const [paths, setPaths] = useState<any>(null);
-  if (!has("bpm")) return <Page title="Testes de processo"><div className="msg warn">Módulo “Testes de processo BPM” não liberado na licença.</div></Page>;
-  return <Page kicker="Processo BPM" title="Testes de processo" sub="Importe o BPMN 2.0 (Camunda, Bizagi, Pega, Bonita, jBPM, Flowable…) para calcular os caminhos e planejar a cobertura." actions={<ProjectSelect />}>
+  return <div className="stack">
     <div className="row">
       <Card title="Importar BPMN" style={{ flex: "1 1 360px" }}>
         <div className="stack">
@@ -176,7 +204,7 @@ export function BpmPage() {
           <p className="sub">Cada caminho vira um caso no plano (cobertura de gateways). Timers são testados com tempo simulado; tarefas humanas, por agentes com usuários de teste de cada papel.</p></div>}
       </Card>
     </div>
-  </Page>;
+  </div>;
 }
 
 
@@ -211,17 +239,17 @@ export function Clarify({ projectId, compact = false }: { projectId: number; com
   </Card>;
 }
 
-function EnvCard({ projectId }: { projectId: number }) {
+export function EnvCard({ projectId }: { projectId: number }) {
   const { busy, run } = useAction();
   const p = useCap(projectId ? "projects.get" : null, { project_id: projectId }, { deps: [projectId] });
-  const env = p.data?.environments?.[0];
+  const env = p.data?.environments?.[0] ?? (p.data ? { name: "HML", kind: "hml", write_lock: true, has_credential: false, isNew: true } : undefined);
   const [f, setF] = useState<any>(null);
   const v = f ?? { base_url: env?.base_url ?? "", executable: env?.executable ?? "", bypass_header: env?.bypass?.header ?? "", bypass_secret_ref: env?.bypass?.secret_ref ?? "" };
   if (!env) return null;
-  return <Card title={`Ambiente de teste · ${env.name}`}>
+  return <Card title={`Ambiente de teste · ${env.name}`} actions={env.isNew ? <Chip kind="warn">ainda não configurado</Chip> : undefined}>
     <div className="stack">
       <label className="f">URL (app web)<input className="mono" value={v.base_url} onChange={e => setF({ ...v, base_url: e.target.value })} /></label>
-      <label className="f">Executável (app desktop)<input className="mono" value={v.executable} onChange={e => setF({ ...v, executable: e.target.value })} placeholder="C:\\Program Files\\App\\app.exe" /></label>
+      <label className="f">Executável (app desktop)<input className="mono" value={v.executable} onChange={e => setF({ ...v, executable: e.target.value })} placeholder={"C:\\Program Files\\App\\app.exe"} /></label>
       <div className="sub" style={{ margin: 0 }}>Credencial de teste: {env.has_credential ? "guardada no cofre" : "não informada"}</div>
       <details><summary style={{ cursor: "pointer", fontSize: 13, fontWeight: 600 }}>CAPTCHA no ambiente de teste</summary>
         <p className="sub">Prefira as chaves de teste do provedor (reCAPTCHA, hCaptcha, Turnstile) em HML — o runner reconhece e segue. Ou configure um header que o backend do seu app aceite só neste ambiente. Sem isso, o teste pausa e pede que uma pessoa resolva o desafio na tela.</p>
@@ -231,4 +259,33 @@ function EnvCard({ projectId }: { projectId: number }) {
         base_url: v.base_url || null, executable: v.executable || null, write_lock: env.write_lock, bypass_header: v.bypass_header || null, bypass_secret_ref: v.bypass_secret_ref || null }), "Ambiente salvo"); setF(null); p.reload(); }}>Salvar ambiente</button>
     </div>
   </Card>;
+}
+
+// Edição do projeto: dados, limites de concorrência, ambiente e arquivamento
+export function EditProject({ projectId }: { projectId: number }) {
+  const { reloadProjects, panel } = useApp();
+  const { busy, run } = useAction();
+  const p = useCap(projectId ? "projects.get" : null, { project_id: projectId }, { deps: [projectId] });
+  const [f, setF] = useState<any>(null);
+  if (!p.data) return <div className="skel" style={{ height: 120 }} />;
+  const v = f ?? { name: p.data.name, description: p.data.description ?? "", max_machines: p.data.max_machines, max_agents: p.data.max_agents };
+  return <div className="stack">
+    <Card title="Dados do projeto">
+      <div className="stack">
+        <div className="grid g2"><label className="f">Nome<input value={v.name} onChange={e => setF({ ...v, name: e.target.value })} /></label>
+          <label className="f">Chave<input value={p.data.key} disabled className="mono" /></label></div>
+        <label className="f">Descrição<textarea rows={3} value={v.description} onChange={e => setF({ ...v, description: e.target.value })} /></label>
+        <div className="grid g2"><label className="f">Máquinas em paralelo<input type="number" min={1} max={50} value={v.max_machines} onChange={e => setF({ ...v, max_machines: Number(e.target.value) })} /></label>
+          <label className="f">Agentes em paralelo<input type="number" min={0} max={20} value={v.max_agents} onChange={e => setF({ ...v, max_agents: Number(e.target.value) })} /></label></div>
+        <div className="inline"><button className="btn p" disabled={busy || !f} onClick={async () => {
+          const r = await run(() => api.cap("projects.update", { project_id: projectId, ...v }), "Projeto salvo"); if (r) { setF(null); p.reload(); reloadProjects(); }
+        }}>Salvar</button>
+          <button className="btn danger" disabled={busy} onClick={async () => {
+            if (!confirm(`Arquivar o projeto “${p.data.name}”? Planos, execuções e evidências são mantidos.`)) return;
+            const r = await run(() => api.cap("projects.update", { project_id: projectId, archived: true }), "Projeto arquivado"); if (r) { reloadProjects(); panel(null); }
+          }}>Arquivar</button></div>
+      </div>
+    </Card>
+    <EnvCard projectId={projectId} />
+  </div>;
 }

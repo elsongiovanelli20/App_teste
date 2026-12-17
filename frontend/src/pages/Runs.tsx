@@ -1,18 +1,25 @@
 import { useState } from "react";
 import { api, fileUrl, fmtDate, fmtDur, openProtected } from "../api";
-import { Card, Chip, ExportButtons, Kpi, Modal, Page, ProjectSelect, Status, useAction, useApp, useCap } from "../ui";
+import { Card, Chip, ExportButtons, Kpi, Modal, Page, Status, useAction, useApp, useCap } from "../ui";
+
+// Detalhe da execução no painel lateral
+export function openExecution(panel: (p: any) => void, id: number, code?: string) {
+  panel({ title: code ? `Execução ${code}` : "Execução", width: "xl", href: `#/execucoes/${id}`, body: <ExecutionDetail id={id} /> });
+}
 
 export function ExecutionsPage() {
-  const { projectId } = useApp();
+  const { projectId, panel } = useApp();
   const [st, setSt] = useState("");
-  const ex = useCap<any[]>("executions.list", { project_id: projectId, status: st || null, limit: 100 }, { poll: 8000, deps: [projectId, st] });
-  return <Page kicker="Resultados" title="Execuções e relatórios" actions={<><ProjectSelect allowAll />
+  const [all, setAll] = useState(false);
+  const pid = all ? null : projectId;
+  const ex = useCap<any[]>("executions.list", { project_id: pid, status: st || null, limit: 100 }, { poll: 8000, deps: [pid, st] });
+  return <Page kicker="Executar" title="Execuções" actions={<><label className="inline"><input type="checkbox" checked={all} onChange={e => setAll(e.target.checked)} />Todos os projetos</label>
     <select value={st} onChange={e => setSt(e.target.value)} style={{ width: 180 }} aria-label="Status"><option value="">Todos os status</option>
       {["running", "passed", "failed", "partial", "waiting_human", "aborted"].map(s => <option key={s} value={s}>{s}</option>)}</select>
     <ExportButtons kind="executions" filters={{ project_id: projectId, filter_value: st || null, last_days: 90 }} /></>}>
     <Card><div className="scroll"><table><thead><tr><th>Execução</th><th>Projeto</th><th>Plano</th><th>Tipos</th><th>Modo</th><th>Gatilho</th><th>Build</th><th>Resultado</th><th>Duração</th><th>Início</th></tr></thead><tbody>
-      {(ex.data ?? []).map(e => <tr key={e.id} className="click" onClick={() => location.hash = `#/execucoes/${e.id}`}>
-        <td className="mono"><a href={`#/execucoes/${e.id}`}>{e.code}</a></td><td><Chip kind="info">{e.project_key}</Chip></td><td>{e.plan} {e.version}</td>
+      {(ex.data ?? []).map(e => <tr key={e.id} className="click" onClick={() => openExecution(panel, e.id, e.code)}>
+        <td className="mono"><b>{e.code}</b></td><td><Chip kind="info">{e.project_key}</Chip></td><td>{e.plan} {e.version}</td>
         <td>{e.test_types.join(", ")}</td><td>{e.mode}</td><td>{e.trigger}{e.trigger_ref?.commit ? ` ${String(e.trigger_ref.commit).slice(0, 7)}` : ""}</td><td>{e.build_label ?? "—"}</td>
         <td><Status s={e.status} label={e.summary?.total ? `${e.summary.passed}/${e.summary.total}${e.summary.regression ? ` · ${e.summary.regression} regr.` : ""}` : undefined} /></td>
         <td>{fmtDur(e.duration_s)}</td><td>{fmtDate(e.started_at ?? e.queued_at)}</td></tr>)}

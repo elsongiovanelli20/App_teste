@@ -3,8 +3,9 @@
 Motores:
   builtin  — este módulo. Planejamento: IA configurada no servidor (rota "agent") ou, sem IA, um interpretador
              determinístico de frases em português ("clique em ...", "preencha ... com ...", "verifique ...").
-  picoclaw — opcional (MIT, binário Go < 10 MB). Usa as mesmas ferramentas via MCP (tprunner.mcp_tools).
-             Ative instalando o picoclaw no PATH e definindo TP_AGENT_ENGINE=picoclaw. Ver docs/AGENTE.md.
+  picoclaw — opcional (MIT, binário Go). Usa as mesmas ferramentas via MCP (tprunner.mcp_tools), com os
+             mesmos limites e aprovações. Escolha em Configurações → Motor de IA → Agentes de execução (ou, na
+             máquina, TP_AGENT_ENGINE=picoclaw). Ver docs/AGENTE-PICOCLAW.md.
 Ferramentas: navegador (Playwright) e desktop Windows (pywinauto, se instalado). OCR quando liberado.
 """
 from __future__ import annotations
@@ -66,8 +67,17 @@ class Guardrails:
         return time.time() - self.started > self.max_seconds
 
 
+SECRET_ENV = ("TP_RUNNER_TOKEN", "TP_TOKEN", "TP_EXTRA_HEADERS", "TP_SERVER", "TP_SETUP_TOKEN")
+
+
+def safe_env() -> dict:
+    """Ambiente para processos de terceiros: sem token do runner nem segredos de testes."""
+    return {k: v for k, v in os.environ.items() if k not in SECRET_ENV and not k.startswith("TP_SECRET_")}
+
+
 def run_agent_job(runner, job: dict) -> None:
-    engine = os.environ.get("TP_AGENT_ENGINE", "builtin")
+    # a máquina pode forçar o motor (TP_AGENT_ENGINE); senão vale a configuração do servidor enviada no job
+    engine = os.environ.get("TP_AGENT_ENGINE") or job.get("engine") or "builtin"
     if engine == "picoclaw":
         from tprunner.engines.picoclaw import run_picoclaw
         return run_picoclaw(runner, job)
@@ -181,7 +191,7 @@ class _step_ctx:
 _pos: dict[int, int] = {}
 
 
-def _flush(runner, tp, cr: int) -> None:
+def _flush(runner, tp, cr: int, evidence_root=None) -> None:
     f = tp.events_file
     if not f.exists():
         return
@@ -197,7 +207,11 @@ def _flush(runner, tp, cr: int) -> None:
             steps.append(ev)
         elif ev["type"] == "evidence_file":
             try:
-                runner.evidence(cr, ev["kind"], Path(ev["path"]))
+                p = Path(ev["path"]).resolve()
+                root = Path(evidence_root or f.parent).resolve()
+                if not p.is_relative_to(root) or not p.is_file():   # só arquivos da pasta desta execução
+                    continue
+                runner.evidence(cr, ev["kind"], p)
             except Exception:  # noqa: BLE001
                 pass
     if steps:

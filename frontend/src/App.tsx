@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, session, setHandlers } from "./api";
-import { AppCtx, Icon, IconName, License, Logo, Me, Toasts, ToastT } from "./ui";
+import { AppCtx, Drawer, Icon, IconName, License, Logo, Me, PanelSpec, ProjectSelect, Toasts, ToastT, useApp, useCap } from "./ui";
 import { Activation, FirstAdmin, Locked, Login, MfaEnroll } from "./pages/Access";
 import { Dashboard } from "./pages/Dashboard";
 import { Sources, GitPage, MappingPage, BpmPage } from "./pages/Knowledge";
@@ -8,28 +8,43 @@ import { PlansPage, PlanDetail, CodePage } from "./pages/Plans";
 import { ExecutionsPage, ExecutionDetail, LivePage, AgentsPage } from "./pages/Runs";
 import { VerdictsPage, GatesPage } from "./pages/Acceptance";
 import { SchedulesPage } from "./pages/Schedules";
-import { SettingsPage, UsersPage, LicensePage, ObservabilityPage } from "./pages/Admin";
+import { ConfigPage, ObservabilityPage } from "./pages/Admin";
 import { ReportsPage } from "./pages/Reports";
 import { AccountPage } from "./pages/Account";
 
-export const VERSION = "1.2";
+export const VERSION = "1.2.1";
 
-// Menu agrupado pelo momento de uso: preparar → planejar → executar → avaliar; a parametrização fica junta no fim.
-type NavItem = [string, string, IconName, string?];   // rota, rótulo, ícone, módulo de licença exigido
+// Menu agrupado pelo momento de uso: preparar → planejar → executar → avaliar; a administração fica num item só (com abas).
+type NavItem = [string, string, IconName, string?, string?];   // rota, rótulo, ícone, módulo de licença, permissão
 const NAV: { sec: string; items: NavItem[]; admin?: boolean }[] = [
   { sec: "Início", items: [["", "Visão geral", "home"]] },
-  { sec: "Preparar o projeto", items: [["fontes", "Projetos e fontes", "folder"], ["git", "Código-fonte (Git)", "git", "code_analysis"],
-    ["mapa", "Mapeamento de telas", "map"], ["bpm", "Processos (BPM)", "flow", "bpm"]] },
+  { sec: "Preparar", items: [["fontes", "Fontes de conhecimento", "folder"], ["mapa", "Mapeamento de telas", "map"],
+    ["git", "Código-fonte (Git)", "git", "code_analysis"], ["bpm", "Processos (BPM)", "flow", "bpm"]] },
   { sec: "Planejar", items: [["planos", "Planos de teste", "plan"], ["agenda", "Agendamentos", "calendar", "scheduler"]] },
-  { sec: "Executar e acompanhar", items: [["execucoes", "Execuções", "play"], ["aovivo", "Monitor ao vivo", "pulse", "observability"],
-    ["agentes", "Agentes e aprovações", "bot", "agents"], ["obs", "Observabilidade", "chart", "observability"]] },
+  { sec: "Executar", items: [["execucoes", "Execuções", "play"], ["aovivo", "Monitor ao vivo", "pulse", "observability"],
+    ["agentes", "Agentes e aprovações", "bot", "agents"]] },
   { sec: "Avaliar e entregar", items: [["parecer", "Parecer da IA", "spark"], ["entrega", "Validação de entrega", "shield", "quality_gate"],
-    ["relatorios", "Relatórios e exportação", "download"]] },
-  { sec: "Parametrização", admin: true, items: [["config/geral", "Geral e diretórios", "gear"], ["config/ia", "Motor de IA", "cpu"],
-    ["config/maquinas", "Máquinas de execução", "server"], ["config/cofre", "Cofre de segredos", "lock"], ["usuarios", "Usuários e acesso", "users"],
-    ["licenca", "Licença", "key"]] },
+    ["relatorios", "Relatórios e exportação", "download"], ["obs", "Observabilidade", "chart", "observability"]] },
+  { sec: "Administração", admin: true, items: [["config", "Configurações", "gear"]] },
 ];
-const ALL_ITEMS = NAV.flatMap(g => g.items.map(i => ({ sec: g.sec, admin: !!g.admin, route: i[0], label: i[1], icon: i[2], module: i[3] })));
+const CONFIG_SUB: [string, string, IconName][] = [["config/geral", "Geral e diretórios", "gear"], ["config/ia", "Motor de IA", "cpu"], ["config/maquinas", "Máquinas de execução", "server"],
+  ["config/cofre", "Cofre de segredos", "lock"], ["config/usuarios", "Usuários e acesso", "users"], ["config/licenca", "Licença", "key"]];
+const ALL_ITEMS = [...NAV.flatMap(g => g.items.filter(i => i[0] !== "config").map(i => ({ sec: g.sec, admin: !!g.admin, route: i[0], label: i[1], icon: i[2], module: i[3] }))),
+  ...CONFIG_SUB.map(([route, label, icon]) => ({ sec: "Configurações", admin: true, route, label, icon, module: undefined as string | undefined }))];
+
+// Grupos do menu que o usuário recolheu (lembrado no navegador)
+function useCollapsed(): [Set<string>, (s: string) => void] {
+  const [c, setC] = useState<Set<string>>(() => new Set(JSON.parse(localStorage.getItem("tp_nav_closed") || "[]")));
+  return [c, (sec: string) => setC(prev => { const n = new Set(prev); n.has(sec) ? n.delete(sec) : n.add(sec); localStorage.setItem("tp_nav_closed", JSON.stringify([...n])); return n; })];
+}
+
+// Contador de ações de agentes aguardando aprovação
+function ApprovalBadge() {
+  const { can, has } = useApp();
+  const q = useCap<any[]>(can("agents.approve") && has("agents") ? "agents.approvals_pending" : null, {}, { poll: 15000 });
+  const n = q.data?.length ?? 0;
+  return n ? <span className="badge" aria-label={`${n} aguardando aprovação`}>{n}</span> : null;
+}
 
 function useHash() {
   const [h, setH] = useState(location.hash.slice(2));
@@ -55,6 +70,8 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastT[]>([]);
   const [menuOpen, setMenuOpen] = useState(false);
   const [palette, setPalette] = useState(false);
+  const [panelSpec, setPanel] = useState<PanelSpec | null>(null);
+  const [collapsed, toggleSec] = useCollapsed();
   const [theme, cycleTheme] = useTheme();
   const hash = useHash();
 
@@ -83,7 +100,7 @@ export default function App() {
 
   useEffect(() => { setHandlers(e => { setLocked(e); refreshLicense(); }, () => setMe(null)); loadBoot(); loadMe(); }, [loadBoot, loadMe, refreshLicense]);
   useEffect(() => { if (me && !me.mfa_enroll_required && license?.status === "active") reloadProjects(); }, [me, license?.status, reloadProjects]);
-  useEffect(() => { setMenuOpen(false); window.scrollTo(0, 0); }, [hash]);
+  useEffect(() => { setMenuOpen(false); setPanel(null); window.scrollTo(0, 0); }, [hash]);
 
   // Ctrl+K / ⌘K abre a paleta de comandos
   useEffect(() => {
@@ -92,12 +109,12 @@ export default function App() {
   }, []);
 
   const ctx = useMemo(() => me && license ? {
-    me, license, projectId, setProjectId, projects, reloadProjects, toast, refreshLicense,
+    me, license, projectId, setProjectId, projects, reloadProjects, toast, refreshLicense, panel: setPanel,
     can: (p: string) => me.permissions.includes(p), has: (m: string) => license.modules.includes(m),
   } : null, [me, license, projectId, projects, reloadProjects, toast, refreshLicense]);
 
   const [page, ...rest] = hash.split("/");
-  const current = ALL_ITEMS.find(i => i.route && (hash === i.route || hash.startsWith(i.route + "/"))) ?? (page === "conta" ? { label: "Minha conta" } : ALL_ITEMS[0]);
+  const current = ALL_ITEMS.find(i => i.route && (hash === i.route || hash.startsWith(i.route + "/"))) ?? (page === "conta" ? { label: "Minha conta" } : page === "config" ? { label: "Configurações" } : ALL_ITEMS[0]);
   useEffect(() => { document.title = `${current?.label ?? "Orqion Qortex"} · Orqion Qortex`; }, [current?.label]);
 
   const toastEl = <Toasts items={toasts} dismiss={dismiss} />;
@@ -133,16 +150,16 @@ export default function App() {
       case "entrega": return <GatesPage />;
       case "parecer": return <VerdictsPage executionId={param ? Number(param) : null} />;
       case "relatorios": return <ReportsPage />;
-      case "config": return <SettingsPage section={param || "geral"} />;
+      case "config": return <ConfigPage section={param || "geral"} />;
       case "obs": return <ObservabilityPage />;
-      case "usuarios": return <UsersPage />;
-      case "licenca": return <LicensePage />;
+      case "usuarios": return <ConfigPage section="usuarios" />;
+      case "licenca": return <ConfigPage section="licenca" />;
       case "conta": return <AccountPage />;
       default: return <div className="card empty"><h2>Página não encontrada</h2><p className="sub">O endereço #{hash} não existe. <a href="#/">Voltar ao início</a></p></div>;
     }
   })();
   const lic = ctx!.license;
-  const isAdmin = me.permissions.some(p => ["settings.manage", "users.manage", "license.manage"].includes(p));
+  const isAdmin = me.permissions.some(p => ["settings.manage", "users.manage", "license.manage", "machines.manage"].includes(p));
   const visible = (i: { admin: boolean; module?: string }) => (!i.admin || isAdmin) && (!i.module || lic.modules.includes(i.module));
   const initials = me.display_name.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]?.toUpperCase()).join("") || "?";
   const themeLabel = { auto: "Tema: automático", light: "Tema: claro", dark: "Tema: escuro" }[theme];
@@ -157,17 +174,22 @@ export default function App() {
       <div className="scrim" onClick={() => setMenuOpen(false)} />
       <nav className="side" aria-label="Navegação principal">
         <div className="brand"><Logo /><div><b>Orqion Qortex</b><small>Testes com IA · on-premise · v{VERSION}</small></div></div>
+        <div className="side-proj">{projects.length > 0 ? <ProjectSelect /> : <a className="projchip" href="#/"><span className="projdot">+</span><span className="pc-t"><small>Projeto</small><b>Criar o primeiro</b></span></a>}</div>
         <button className="search-trigger" onClick={() => setPalette(true)}><Icon name="search" size={14} />Ir para…<kbd>Ctrl K</kbd></button>
+        <div className="navscroll">
         {NAV.map(g => {
           const items = g.items.filter(([, , , mod]) => visible({ admin: !!g.admin, module: mod }));
           if (!items.length) return null;
-          return <div className="nav" key={g.sec}><div className="navsec">{g.sec}</div>
-            {items.map(([k, l, ic]) => {
-              const on = hash === k || (k !== "" && (hash.startsWith(k + "/") || (k === "config/geral" && hash === "config")));
-              return <a key={k} href={`#/${k}`} className={on ? "on" : ""} aria-current={on ? "page" : undefined}><Icon name={ic} />{l}</a>;
+          const closed = collapsed.has(g.sec) && !items.some(([k]) => k !== "" && (hash === k || hash.startsWith(k + "/")));
+          return <div className="nav" key={g.sec}>
+            {g.sec !== "Início" && <button className="navsec" onClick={() => toggleSec(g.sec)} aria-expanded={!closed}>{g.sec}<Icon name="chevron" size={12} className={closed ? "" : "rot"} /></button>}
+            {!closed && items.map(([k, l, ic]) => {
+              const on = k === "" ? hash === "" : hash === k || hash.startsWith(k + "/") || (k === "config" && ["usuarios", "licenca"].includes(page));
+              return <a key={k} href={`#/${k}`} className={on ? "on" : ""} aria-current={on ? "page" : undefined}><Icon name={ic} />{l}{k === "agentes" && <ApprovalBadge />}</a>;
             })}</div>;
         })}
-        <a className={`licbox ${lic.days_left <= 30 ? "warn" : ""}`} href="#/licenca">Licença {lic.customer ? `· ${lic.customer}` : ""}
+        </div>
+        <a className={`licbox ${lic.days_left <= 30 ? "warn" : ""}`} href={me.permissions.includes("license.manage") ? "#/config/licenca" : "#/"}>Licença {lic.customer ? `· ${lic.customer}` : ""}
           <b>{lic.days_left} dias restantes</b><div className="bar"><i style={{ width: `${Math.min(100, lic.days_left / 3.65)}%` }} /></div></a>
         <div className="userbox">
           <a href="#/conta" className="avatar" title="Minha conta" aria-label="Minha conta">{initials}</a>
@@ -181,6 +203,7 @@ export default function App() {
     {palette && <Palette onClose={() => setPalette(false)} items={ALL_ITEMS.filter(visible)} projects={projects} setProject={setProjectId}
       extra={[{ label: "Minha conta e segurança", route: "conta", icon: "user" as IconName }, { label: "Gerar novo plano de teste", route: "planos/gerar", icon: "spark" as IconName }]}
       onTheme={cycleTheme} onLogout={logout} />}
+    {panelSpec && <Drawer spec={panelSpec} onClose={() => setPanel(null)} />}
     {toastEl}
   </AppCtx.Provider>;
 }

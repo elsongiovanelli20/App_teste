@@ -16,7 +16,7 @@
         PostgreSQL 15/16                    │ eventos, evidências, telemetria
                                     Runner (1..N máquinas Windows)
                      pytest + testpilot_kit (Playwright / pywinauto / OCR / imagem)
-                     agente IA embutido (ou PicoClaw via MCP local)
+                     agente IA embutido (ou PicoClaw via MCP local + ponte com aprovação; docs/AGENTE-PICOCLAW.md)
 ```
 
 ## Banco (13 schemas)

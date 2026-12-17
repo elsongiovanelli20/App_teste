@@ -266,3 +266,22 @@ async def test_runner_ownership_allows_own_leased_job(db):
     assert not await _runner_owns(dono, "case_run_id", 1)
     await queue.complete(jid, ok=True)
     assert not await _runner_owns(dono, "case_run_id", 424242)     # terminou: perde o acesso
+
+
+# ---------------- 1.2.1: configuração dos agentes ----------------
+def test_agents_setting_validation():
+    from testpilot.services.admin import _validate_agents
+    assert _validate_agents({"engine": "picoclaw", "max_minutes": "30", "approval_for": "liquidar, estornar ,"}) == \
+        {"engine": "picoclaw", "max_minutes": 30, "approval_for": ["liquidar", "estornar"]}
+    for bad in ({"engine": "shell"}, {"max_minutes": 0}, {"max_minutes": 9999}, {"max_actions_total": "x"}, {"approval_for": list("a" * 51)}):
+        with pytest.raises(AppError):
+            _validate_agents(bad)
+    assert _validate_agents({"desconhecida": 1}) == {}        # chaves fora da lista são descartadas
+
+
+@ASYNC
+async def test_agents_setting_seeded(db):
+    from testpilot.db.pool import connection
+    async with connection() as conn:
+        v = await conn.fetchval("SELECT value FROM core.settings WHERE key='agents'")
+    assert v["engine"] == "builtin" and v["max_minutes"] == 45

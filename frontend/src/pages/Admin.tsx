@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, fmtDate, fmtDay } from "../api";
-import { Card, Chip, ExportButtons, Kpi, Modal, Page, PasswordInput, Status, useAction, useApp, useCap } from "../ui";
+import { Card, Chip, ExportButtons, Icon, IconName, InPanel, Kpi, Modal, Page, PasswordInput, Status, Tabs, useAction, useApp, useCap } from "../ui";
 
 function JsonGroup({ title, k, value, onSave, fields }: { title: string; k: string; value: any; onSave: (k: string, v: any) => void; fields: [string, string, string][] }) {
   const [v, setV] = useState<any>(value ?? {});
@@ -13,6 +13,74 @@ function JsonGroup({ title, k, value, onSave, fields }: { title: string; k: stri
     <button className="btn p" style={{ alignSelf: "flex-start" }} onClick={() => onSave(k, v)}>Salvar</button></div></Card>;
 }
 
+// Cadastro da máquina de execução + comando de instalação do runner (página e painel)
+export function MachineEnroll({ onDone }: { onDone?: () => void }) {
+  const { busy, run } = useAction();
+  const [newM, setNewM] = useState({ code: "WRK-01", hostname: "", kind: "web", max_slots: 2 });
+  const [enroll, setEnroll] = useState<any>(null);
+  if (enroll) return <div className="stack">
+    <div className="msg ok">Máquina <b>{enroll.code}</b> cadastrada. Copie agora: o token não será exibido de novo.</div>
+    <p style={{ margin: 0 }}>Na máquina de execução, abra o PowerShell como administrador e rode:</p>
+    <div className="term" style={{ whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{`${enroll.install_cmd} -Server ${location.origin}`}</div>
+    <p className="sub" style={{ margin: 0 }}>Ou rode o instalador e marque “Runner”: ele pede o endereço do servidor e este token.</p>
+    <div className="inline"><button className="btn" onClick={() => navigator.clipboard?.writeText(`${enroll.install_cmd} -Server ${location.origin}`)}>Copiar comando</button>
+      <button className="btn" onClick={() => navigator.clipboard?.writeText(enroll.runner_token)}>Copiar só o token</button>
+      <button className="btn ghost" onClick={() => setEnroll(null)}>Cadastrar outra</button></div>
+  </div>;
+  return <div className="stack">
+    <div className="grid g2"><label className="f">Código<input value={newM.code} onChange={e => setNewM({ ...newM, code: e.target.value.toUpperCase() })} /></label>
+      <label className="f">Nome do computador<input value={newM.hostname} onChange={e => setNewM({ ...newM, hostname: e.target.value })} placeholder="ex.: QA-NOTE-01" /></label></div>
+    <div className="grid g2"><label className="f">Tipo<select value={newM.kind} onChange={e => setNewM({ ...newM, kind: e.target.value })}>
+      <option value="web">Web (navegador)</option><option value="desktop">Desktop Windows</option><option value="mixed">Web e desktop</option></select></label>
+      <label className="f">Testes em paralelo<input type="number" min={1} max={16} value={newM.max_slots} onChange={e => setNewM({ ...newM, max_slots: Number(e.target.value) })} /></label></div>
+    <button className="btn p" style={{ alignSelf: "flex-start" }} disabled={!newM.hostname || busy} onClick={async () => { const r = await run(() => api.cap("machines.enroll", newM)); if (r) { setEnroll(r); onDone?.(); } }}>Cadastrar e gerar token</button>
+  </div>;
+}
+
+// Motor dos agentes de execução: embutido ou PicoClaw (opcional, instalado na máquina de execução)
+function AgentEngineCard({ value, onSave }: { value: any; onSave: (k: string, v: any) => void }) {
+  const { has } = useApp();
+  const [v, setV] = useState<any>(value ?? {});
+  useEffect(() => setV(value ?? {}), [value]);
+  if (!has("agents")) return null;
+  const words = Array.isArray(v.approval_for) ? v.approval_for.join(", ") : v.approval_for ?? "";
+  const opt = (k: string, t: string, d: string) => <label key={k} className={`kind ${v.engine === k || (!v.engine && k === "builtin") ? "on" : ""}`} style={{ flexDirection: "row", gap: 10 }}>
+    <input type="radio" name="engine" checked={(v.engine ?? "builtin") === k} onChange={() => setV({ ...v, engine: k })} /><span><b>{t}</b><br /><span>{d}</span></span></label>;
+  return <Card title="Agentes de execução" actions={<span className="sub" style={{ margin: 0 }}>Quem dirige os casos em modo agente</span>}>
+    <div className="stack">
+      <div className="kinds" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))" }}>
+        {opt("builtin", "Embutido (recomendado)", "Interpreta os passos em português e pede à IA do servidor só o que não entender. Usa a rota “Agentes de execução” acima, com mascaramento e orçamento.")}
+        {opt("picoclaw", "PicoClaw (opcional)", "Agente externo, para casos abertos e com muitos passos. Precisa do picoclaw instalado na máquina de execução e com provedor de IA próprio. Mesmos limites e aprovações.")}
+      </div>
+      {v.engine === "picoclaw" && <div className="msg warn">O PicoClaw usa a IA configurada nele (fora do roteamento, do mascaramento e do orçamento do Qortex). Para dados sensíveis, aponte-o para um modelo local.</div>}
+      <div className="grid g3">
+        <label className="f">Tempo máximo por caso (min)<input type="number" min={1} max={240} value={v.max_minutes ?? 45} onChange={e => setV({ ...v, max_minutes: Number(e.target.value) })} /></label>
+        <label className="f">Ações por passo<input type="number" min={1} max={100} value={v.max_actions_per_step ?? 25} onChange={e => setV({ ...v, max_actions_per_step: Number(e.target.value) })} /></label>
+        <label className="f">Ações por caso<input type="number" min={1} max={2000} value={v.max_actions_total ?? 200} onChange={e => setV({ ...v, max_actions_total: Number(e.target.value) })} /></label>
+      </div>
+      <label className="f">Palavras que exigem aprovação humana ao clicar (além de enviar, excluir, pagar, transferir…)
+        <input value={words} onChange={e => setV({ ...v, approval_for: e.target.value })} placeholder="finalizar, liquidar, estornar" /></label>
+      <button className="btn p" style={{ alignSelf: "flex-start" }} onClick={() => onSave("agents", v)}>Salvar</button>
+    </div>
+  </Card>;
+}
+
+// Configurações: um único menu, com abas (geral, IA, máquinas, cofre, usuários, licença)
+const CONFIG_TABS: [string, string, IconName, string?][] = [
+  ["geral", "Geral e diretórios", "gear", "settings.manage"], ["ia", "Motor de IA", "cpu", "settings.manage"], ["maquinas", "Máquinas", "server", "machines.manage"],
+  ["cofre", "Cofre", "lock", "settings.manage"], ["usuarios", "Usuários e acesso", "users", "users.manage"], ["licenca", "Licença", "key", "license.manage"],
+];
+export function ConfigPage({ section }: { section: string }) {
+  const { can } = useApp();
+  const tabs = CONFIG_TABS.filter(t => !t[3] || can(t[3]));
+  const cur = tabs.find(t => t[0] === section)?.[0] ?? tabs[0]?.[0] ?? "geral";
+  const body = cur === "usuarios" ? <UsersPage /> : cur === "licenca" ? <LicensePage /> : <SettingsPage section={cur} />;
+  return <Page kicker="Administração" title="Configurações" sub="Parametrização da plataforma. Cada aba salva de forma independente.">
+    <Tabs tabs={tabs.map(([k, l, ic]) => [k, l, ic])} value={cur} onChange={k => { location.hash = `#/config/${k}`; }} />
+    <InPanel.Provider value={true}>{body}</InPanel.Provider>
+  </Page>;
+}
+
 export function SettingsPage({ section = "geral" }: { section?: string }) {
   const { can } = useApp();
   const { busy, run } = useAction();
@@ -22,8 +90,6 @@ export function SettingsPage({ section = "geral" }: { section?: string }) {
   const ms = useCap<any[]>("machines.list");
   const [test, setTest] = useState<any>(null);
   const [secret, setSecret] = useState({ ref: "cofre://", value: "" });
-  const [enroll, setEnroll] = useState<any>(null);
-  const [newM, setNewM] = useState({ code: "WRK-01", hostname: "", kind: "web", max_slots: 2 });
   const save = async (key: string, value: any) => { await run(() => api.cap("settings.set", { key, value }), "Configuração salva"); st.reload(); };
   const s = st.data ?? {};
   const titles: Record<string, [string, string]> = {
@@ -33,8 +99,7 @@ export function SettingsPage({ section = "geral" }: { section?: string }) {
     cofre: ["Cofre de segredos", "Senhas, tokens e chaves usados pelos testes e integrações. Os valores nunca voltam pela API."],
   };
   const [title, sub] = titles[section] ?? titles.geral;
-  return <Page kicker="Parametrização" title={title}>
-    <p className="sub" style={{ marginTop: -8 }}>{sub}</p>
+  return <Page kicker="Configurações" title={title} sub={sub}>
     {section === "geral" && <div className="row">
       <div className="stack" style={{ flex: "3 1 520px" }}>
         <Card title="Diretório raiz">
@@ -80,6 +145,7 @@ export function SettingsPage({ section = "geral" }: { section?: string }) {
             ["confidential_local_only", "Fontes confidenciais: só modelo local", "bool"], ["monthly_budget_cents", "Limite de gasto mensal (centavos)", "num"], ["log_calls", "Registrar cada chamada", "bool"]]} /></div>
         </Card>
     </div>}
+    {section === "ia" && <AgentEngineCard value={s.agents} onSave={save} />}
     {section === "cofre" && (can("settings.manage") ? <div style={{ maxWidth: 640 }}>
         {can("settings.manage") && <Card title="Cofre de segredos">
           <p className="sub" style={{ marginTop: 0 }}>AES-256-GCM com chave protegida pelo Windows (DPAPI). Os valores nunca voltam pela API.</p>
@@ -95,22 +161,8 @@ export function SettingsPage({ section = "geral" }: { section?: string }) {
           {(ms.data ?? []).map(m => <tr key={m.id}><td className="mono">{m.code}</td><td>{m.hostname}</td><td>{m.kind}</td><td>{m.max_slots}</td><td><Status s={m.status} /></td><td>{fmtDate(m.last_heartbeat_at)}</td></tr>)}
           {!ms.data?.length && <tr><td colSpan={6} className="empty">Nenhuma máquina. Cadastre ao lado e instale o runner nela.</td></tr>}</tbody></table>
       </Card>
-      <Card title="Cadastrar máquina" style={{ flex: "1 1 320px" }}>
-        <div className="stack">
-          <label className="f">Código<input value={newM.code} onChange={e => setNewM({ ...newM, code: e.target.value.toUpperCase() })} /></label>
-          <label className="f">Nome do computador<input value={newM.hostname} onChange={e => setNewM({ ...newM, hostname: e.target.value })} placeholder="ex.: QA-NOTE-01" /></label>
-          <label className="f">Tipo<select value={newM.kind} onChange={e => setNewM({ ...newM, kind: e.target.value })}>
-            <option value="web">Web (navegador)</option><option value="desktop">Desktop Windows</option><option value="mixed">Web e desktop</option></select></label>
-          <label className="f">Testes em paralelo<input type="number" min={1} max={16} value={newM.max_slots} onChange={e => setNewM({ ...newM, max_slots: Number(e.target.value) })} /></label>
-          <button className="btn p" disabled={!newM.hostname || busy} onClick={async () => { const r = await run(() => api.cap("machines.enroll", newM)); if (r) { setEnroll(r); ms.reload(); } }}>Cadastrar e gerar token</button>
-        </div>
-      </Card>
+      <Card title="Cadastrar máquina" style={{ flex: "1 1 320px" }}><MachineEnroll onDone={() => ms.reload()} /></Card>
     </div> : <div className="msg info">Seu perfil não pode gerenciar máquinas.</div>)}
-    {enroll && <Modal title={`Instalar o runner · ${enroll.code}`} onClose={() => setEnroll(null)}>
-      <p>Copie agora: o token não será exibido de novo. Na máquina de execução, abra o PowerShell como administrador e rode:</p>
-      <div className="term" style={{ whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{`${enroll.install_cmd} -Server ${location.origin}`}</div>
-      <p className="sub">Ou rode o instalador e marque "Runner": ele pede o endereço do servidor e este token.</p>
-      <button className="btn" onClick={() => navigator.clipboard?.writeText(enroll.runner_token)}>Copiar só o token</button></Modal>}
   </Page>;
 }
 
