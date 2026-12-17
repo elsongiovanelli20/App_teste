@@ -24,7 +24,7 @@ from pathlib import Path
 
 import httpx
 
-VERSION = "1.2.1"
+VERSION = "1.3.0"
 
 
 def load_config() -> dict:

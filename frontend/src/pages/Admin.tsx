@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, fmtDate, fmtDay } from "../api";
+import { IntegrationsPage } from "./Integrations";
 import { Card, Chip, ExportButtons, Icon, IconName, InPanel, Kpi, Modal, Page, PasswordInput, Status, Tabs, useAction, useApp, useCap } from "../ui";
 
 function JsonGroup({ title, k, value, onSave, fields }: { title: string; k: string; value: any; onSave: (k: string, v: any) => void; fields: [string, string, string][] }) {
@@ -68,13 +69,14 @@ function AgentEngineCard({ value, onSave }: { value: any; onSave: (k: string, v:
 // Configurações: um único menu, com abas (geral, IA, máquinas, cofre, usuários, licença)
 const CONFIG_TABS: [string, string, IconName, string?][] = [
   ["geral", "Geral e diretórios", "gear", "settings.manage"], ["ia", "Motor de IA", "cpu", "settings.manage"], ["maquinas", "Máquinas", "server", "machines.manage"],
-  ["cofre", "Cofre", "lock", "settings.manage"], ["usuarios", "Usuários e acesso", "users", "users.manage"], ["licenca", "Licença", "key", "license.manage"],
+  ["cofre", "Cofre", "lock", "settings.manage"], ["integracoes", "Integrações", "bell", "settings.manage"],
+  ["usuarios", "Usuários e acesso", "users", "users.manage"], ["licenca", "Licença", "key", "license.manage"],
 ];
 export function ConfigPage({ section }: { section: string }) {
   const { can } = useApp();
   const tabs = CONFIG_TABS.filter(t => !t[3] || can(t[3]));
   const cur = tabs.find(t => t[0] === section)?.[0] ?? tabs[0]?.[0] ?? "geral";
-  const body = cur === "usuarios" ? <UsersPage /> : cur === "licenca" ? <LicensePage /> : <SettingsPage section={cur} />;
+  const body = cur === "usuarios" ? <UsersPage /> : cur === "licenca" ? <LicensePage /> : cur === "integracoes" ? <IntegrationsPage /> : <SettingsPage section={cur} />;
   return <Page kicker="Administração" title="Configurações" sub="Parametrização da plataforma. Cada aba salva de forma independente.">
     <Tabs tabs={tabs.map(([k, l, ic]) => [k, l, ic])} value={cur} onChange={k => { location.hash = `#/config/${k}`; }} />
     <InPanel.Provider value={true}>{body}</InPanel.Provider>

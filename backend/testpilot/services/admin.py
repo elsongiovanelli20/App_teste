@@ -37,7 +37,7 @@ async def license_history(ctx: Ctx) -> list[dict]:
 
 
 # ---------------- configurações ----------------
-SETTING_KEYS = {"paths", "evidence", "execution", "ai_policy", "queue_priority", "agents"}
+SETTING_KEYS = {"paths", "evidence", "execution", "ai_policy", "queue_priority", "agents", "defects", "notifications"}
 AGENT_ENGINES = {"builtin", "picoclaw"}
 
 
@@ -85,6 +85,12 @@ async def settings_set(ctx: Ctx, key: str, value: dict) -> dict:
     if key == "agents":
         license_manager.ensure_module("agents")
         value = _validate_agents(value)
+    if key == "defects":
+        from testpilot.services.triage import validate_defects_setting
+        value = validate_defects_setting(value)
+    if key == "notifications":
+        from testpilot.services.triage import _validate_url
+        value = {"public_url": _validate_url(value["public_url"]) if value.get("public_url") else ""}
     async with connection() as conn:
         return await conn.fetchval("INSERT INTO core.settings (key, value, updated_by) VALUES ($1, $2, $3) "
                                    "ON CONFLICT (key) DO UPDATE SET value = core.settings.value || EXCLUDED.value, "

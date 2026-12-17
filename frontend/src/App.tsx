@@ -11,8 +11,9 @@ import { SchedulesPage } from "./pages/Schedules";
 import { ConfigPage, ObservabilityPage } from "./pages/Admin";
 import { ReportsPage } from "./pages/Reports";
 import { AccountPage } from "./pages/Account";
+import { TriagePage } from "./pages/Triage";
 
-export const VERSION = "1.2.1";
+export const VERSION = "1.3";
 
 // Menu agrupado pelo momento de uso: preparar → planejar → executar → avaliar; a administração fica num item só (com abas).
 type NavItem = [string, string, IconName, string?, string?];   // rota, rótulo, ícone, módulo de licença, permissão
@@ -23,12 +24,12 @@ const NAV: { sec: string; items: NavItem[]; admin?: boolean }[] = [
   { sec: "Planejar", items: [["planos", "Planos de teste", "plan"], ["agenda", "Agendamentos", "calendar", "scheduler"]] },
   { sec: "Executar", items: [["execucoes", "Execuções", "play"], ["aovivo", "Monitor ao vivo", "pulse", "observability"],
     ["agentes", "Agentes e aprovações", "bot", "agents"]] },
-  { sec: "Avaliar e entregar", items: [["parecer", "Parecer da IA", "spark"], ["entrega", "Validação de entrega", "shield", "quality_gate"],
+  { sec: "Avaliar e entregar", items: [["triagem", "Triagem de falhas", "flow"], ["parecer", "Parecer da IA", "spark"], ["entrega", "Validação de entrega", "shield", "quality_gate"],
     ["relatorios", "Relatórios e exportação", "download"], ["obs", "Observabilidade", "chart", "observability"]] },
   { sec: "Administração", admin: true, items: [["config", "Configurações", "gear"]] },
 ];
 const CONFIG_SUB: [string, string, IconName][] = [["config/geral", "Geral e diretórios", "gear"], ["config/ia", "Motor de IA", "cpu"], ["config/maquinas", "Máquinas de execução", "server"],
-  ["config/cofre", "Cofre de segredos", "lock"], ["config/usuarios", "Usuários e acesso", "users"], ["config/licenca", "Licença", "key"]];
+  ["config/cofre", "Cofre de segredos", "lock"], ["config/integracoes", "Integrações e notificações", "bell"], ["config/usuarios", "Usuários e acesso", "users"], ["config/licenca", "Licença", "key"]];
 const ALL_ITEMS = [...NAV.flatMap(g => g.items.filter(i => i[0] !== "config").map(i => ({ sec: g.sec, admin: !!g.admin, route: i[0], label: i[1], icon: i[2], module: i[3] }))),
   ...CONFIG_SUB.map(([route, label, icon]) => ({ sec: "Configurações", admin: true, route, label, icon, module: undefined as string | undefined }))];
 
@@ -148,6 +149,7 @@ export default function App() {
       case "agentes": return <AgentsPage />;
       case "agenda": return <SchedulesPage />;
       case "entrega": return <GatesPage />;
+      case "triagem": return <TriagePage />;
       case "parecer": return <VerdictsPage executionId={param ? Number(param) : null} />;
       case "relatorios": return <ReportsPage />;
       case "config": return <ConfigPage section={param || "geral"} />;

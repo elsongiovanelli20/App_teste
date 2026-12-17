@@ -230,8 +230,13 @@ async def evaluate_alerts() -> None:
     async with transaction() as conn:
         async def toggle(code: str, firing: bool, title: str, details: dict):
             if firing:
-                await conn.execute("INSERT INTO obs.alerts (rule_code, title, details) VALUES ($1,$2,$3) ON CONFLICT (rule_code) WHERE status='open' DO NOTHING",
-                                   code, title, details)
+                new = await conn.fetchval("INSERT INTO obs.alerts (rule_code, title, details) VALUES ($1,$2,$3) "
+                                          "ON CONFLICT (rule_code) WHERE status='open' DO NOTHING RETURNING id", code, title, details)
+                if new:
+                    from testpilot.services.notify import emit
+                    sev = await conn.fetchval("SELECT severity FROM obs.alert_rules WHERE code=$1", code)
+                    await emit(conn, "alert_opened", project_id=None, title=f"Alerta: {title}", severity="bad" if sev in ("serious", "critical") else "warn",
+                               facts={"Regra": code, "Gravidade": sev}, path="obs")
             else:
                 await conn.execute("UPDATE obs.alerts SET status='resolved', resolved_at=now() WHERE rule_code=$1 AND status='open'", code)
         off = await conn.fetch("SELECT code FROM run.machines WHERE status='online' AND last_heartbeat_at < now() - interval '60 seconds'")

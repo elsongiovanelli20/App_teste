@@ -74,6 +74,9 @@ _PROJECT_OF: dict[str, str] = {
     "conflict_id": "SELECT s.project_id FROM sched.conflicts c JOIN sched.schedules s ON s.id=c.schedule_a WHERE c.id=$1",
     "approval_id": "SELECT e.project_id FROM agent.approvals a JOIN agent.sessions s ON s.id=a.session_id "
                    "JOIN run.executions e ON e.id=s.execution_id WHERE a.id=$1",
+    "signature_id": "SELECT project_id FROM run.failure_signatures WHERE id=$1",
+    "quarantine_id": "SELECT project_id FROM run.quarantine WHERE id=$1",
+    "channel_id": "SELECT project_id FROM core.notification_channels WHERE id=$1",
 }
 # parâmetros com o mesmo nome mas outro significado em capacidades específicas
 _PROJECT_OF_BY_CAP: dict[tuple[str, str], str] = {

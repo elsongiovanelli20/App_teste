@@ -58,7 +58,7 @@ def _required(cap: Capability, name: str) -> bool:
 def build_mcp() -> MCPServer:
     from testpilot import services  # noqa: F401
 
-    mcp = MCPServer(name="testpilot", title="Orqion Qortex", instructions=INSTRUCTIONS, version="1.2.1")
+    mcp = MCPServer(name="testpilot", title="Orqion Qortex", instructions=INSTRUCTIONS, version="1.3.0")
     for cap in REGISTRY.values():
         mcp.add_tool(_tool_for(cap), name=cap.name.replace(".", "_"), description=cap.description,
                      structured_output=False)

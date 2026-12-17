@@ -152,7 +152,7 @@ async def rules_update(ctx: Ctx, rule_id: int, text: str | None = None, active: 
 async def evaluate_gate(project_id: int, ref_kind: str, ref_key: str, execution_id: int, story_key: str | None = None) -> dict:
     async with connection() as conn:
         e = await conn.fetchrow("SELECT summary, status FROM run.executions WHERE id=$1", execution_id)
-        cases = await conn.fetch("SELECT cr.case_code, cr.status, cr.regression, cr.case_id FROM run.case_runs cr WHERE cr.execution_id=$1", execution_id)
+        cases = await conn.fetch("SELECT cr.case_code, cr.status, cr.regression, cr.case_id, cr.quarantined FROM run.case_runs cr WHERE cr.execution_id=$1", execution_id)
         verdicts = {r["case_code"]: r["decision"] for r in await conn.fetch(
             "SELECT DISTINCT ON (case_code) case_code, decision FROM run.verdicts WHERE execution_id=$1 ORDER BY case_code, created_at DESC, id DESC",
             execution_id)}
@@ -174,9 +174,11 @@ async def evaluate_gate(project_id: int, ref_kind: str, ref_key: str, execution_
             st = "not_met"
             ac_fail += 1
         ac_rows.append({"code": a["code"], "text": a["text"], "cases": a["cases"] or [], "status": st})
-    regressions = [c["case_code"] for c in cases if c["regression"]]
-    failures = [c["case_code"] for c in cases if c["status"] in ("failed", "error") and not c["regression"]]
-    not_acc = [k for k, v in verdicts.items() if v == "not_acceptable"]
+    # casos em quarentena (instáveis, já com responsável) aparecem, mas não bloqueiam
+    quarantined = [c["case_code"] for c in cases if c["quarantined"] and c["status"] in ("failed", "error")]
+    regressions = [c["case_code"] for c in cases if c["regression"] and not c["quarantined"]]
+    failures = [c["case_code"] for c in cases if c["status"] in ("failed", "error") and not c["regression"] and not c["quarantined"]]
+    not_acc = [k for k, v in verdicts.items() if v == "not_acceptable" and k not in quarantined]
     uncertain = [k for k, v in verdicts.items() if v == "uncertain"]
     criteria = [
         {"code": "acceptance", "label": "Critérios de aceite", "status": "blocking" if ac_fail else "ok",
@@ -185,6 +187,8 @@ async def evaluate_gate(project_id: int, ref_kind: str, ref_key: str, execution_
         {"code": "failures", "label": "Falhas novas", "status": "blocking" if failures else "ok", "detail": ", ".join(failures) or "nenhuma"},
         {"code": "verdicts", "label": "Parecer de aceitação", "status": "blocking" if not_acc else ("review" if uncertain else "ok"),
          "detail": (f"não aceitável: {', '.join(not_acc)}" if not_acc else "") + (f" · em dúvida: {', '.join(uncertain)}" if uncertain else "")},
+        {"code": "quarantine", "label": "Em quarentena (não bloqueia)", "status": "ok",
+         "detail": ", ".join(quarantined) or "nenhum"},
         {"code": "blocked", "label": "Casos bloqueados", "status": "review" if (e["summary"] or {}).get("blocked") else "ok",
          "detail": str((e["summary"] or {}).get("blocked", 0))},
     ]
@@ -194,6 +198,12 @@ async def evaluate_gate(project_id: int, ref_kind: str, ref_key: str, execution_
             """INSERT INTO run.quality_gates (project_id, ref_kind, ref_key, execution_id, verdict, criteria) VALUES ($1,$2,$3,$4,$5,$6)
                ON CONFLICT (project_id, ref_kind, ref_key, execution_id) DO UPDATE SET verdict=EXCLUDED.verdict, criteria=EXCLUDED.criteria
                RETURNING id""", project_id, ref_kind, ref_key, execution_id, verdict, criteria + [{"code": "ac_detail", "items": ac_rows}])
+        if verdict == "not_acceptable":
+            from testpilot.services.notify import emit
+            await emit(conn, "gate_rejected", project_id=project_id, severity="bad",
+                       title=f"Gate reprovado · {ref_kind.replace('_', ' ')} {ref_key}",
+                       text="\n".join(f"- {c['label']}: {c['detail']}" for c in criteria if c["status"] == "blocking"),
+                       facts={"Referência": f"{ref_kind} {ref_key}", "Execução": execution_id}, path="entrega")
     return {"gate_id": gid, "verdict": verdict, "criteria": criteria, "acceptance_criteria": ac_rows}
 
 

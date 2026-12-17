@@ -13,7 +13,7 @@ Requisitos: Windows 10/11 ou Windows Server 2016+ (64 bits), PowerShell 5.1 (já
 
 ## Atualizando da 1.1 para a 1.2
 
-Rode o novo Setup com a opção **Servidor** marcada. A migração de banco é aplicada sozinha. Antes, leia **docs/NOVIDADES-1.2.md**. Quatro comportamentos mudaram por segurança:
+Rode o novo Setup com a opção **Servidor** marcada. A migração de banco é aplicada sozinha. Antes, leia **docs/NOVIDADES-1.2.md** e **docs/NOVIDADES-1.3.md** (triagem de falhas, defeitos, quarentena e notificações). Quatro comportamentos mudaram por segurança:
 - webhooks precisam de segredo configurado;
 - a configuração inicial só é feita no próprio servidor (localhost);
 - a política "MFA obrigatório" passa a valer: cada usuário configura o app autenticador no próximo login;

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, fileUrl, fmtDate, fmtDur, openProtected } from "../api";
+import { FailureClusters } from "./Triage";
 import { Card, Chip, ExportButtons, Kpi, Modal, Page, Status, useAction, useApp, useCap } from "../ui";
 
 // Detalhe da execução no painel lateral
@@ -37,7 +38,7 @@ export function ExecutionDetail({ id }: { id: number }) {
   if (!d) return <div className="empty">Carregando…</div>;
   const s = d.summary ?? {};
   const done = ["passed", "failed", "partial", "aborted"].includes(d.status);
-  return <Page kicker={`Execução ${d.code} · ${d.plan} ${d.version} · ${d.mode}`} title={d.build_label ? `Build ${d.build_label}${d.baseline_code ? ` comparado a ${d.baseline_code}` : ""}` : d.code}
+  return <Page kicker={["Execução " + d.code, [d.plan, d.version].filter(Boolean).join(" "), d.mode].filter(Boolean).join(" · ")} title={d.build_label ? `Build ${d.build_label}${d.baseline_code ? ` comparado a ${d.baseline_code}` : ""}` : d.code}
     sub={`Gatilho: ${d.trigger} · ${fmtDate(d.started_at ?? d.queued_at)} · ${d.root_path}`}
     actions={<>
       {done && <button className="btn" onClick={() => openProtected(`/api/executions/${d.code}/report.html`)}>Relatório HTML</button>}
@@ -60,11 +61,13 @@ export function ExecutionDetail({ id }: { id: number }) {
     </section>
     {gate && <div className={`msg ${gate.verdict === "acceptable" ? "ok" : gate.verdict === "pending" ? "warn" : "bad"}`}>
       <b>Entrega: {gate.verdict === "acceptable" ? "aceitável" : gate.verdict === "pending" ? "pendente de revisão" : "não aceitável"}</b> · {gate.criteria.map((c: any) => `${c.label}: ${c.detail}`).join(" · ")}</div>}
+    {done && (s.failed || s.regression) ? <Card title="Causas das falhas" actions={<a href="#/triagem">Triagem</a>}>
+      <FailureClusters executionId={d.id} compact /></Card> : null}
     <Card title="Casos">
       <div className="scroll"><table><thead><tr><th>Caso</th><th>Baseline</th><th>Agora</th><th>Diagnóstico</th><th>Parecer IA</th><th>Máquina</th><th>Evid.</th><th>Duração</th></tr></thead><tbody>
         {d.cases.map((c: any) => <tr key={c.id} className="click" onClick={async () => setCr(await api.cap("executions.case_detail", { case_run_id: c.id }))}>
           <td><b>{c.case_code}</b> {c.title}</td><td>{c.baseline_status ? <Status s={c.baseline_status} /> : "—"}</td>
-          <td>{c.regression ? <Chip kind="rg">regressão</Chip> : <Status s={c.status} label={c.status === "running" ? `passo ${c.current_step}/${c.total_steps}` : undefined} />}{c.autocorrected && <Chip kind="warn">autocorrigido</Chip>}</td>
+          <td>{c.regression ? <Chip kind="rg">regressão</Chip> : <Status s={c.status} label={c.status === "running" ? `passo ${c.current_step}/${c.total_steps}` : undefined} />}{c.quarantined && <Chip kind="warn">quarentena</Chip>}{c.autocorrected && <Chip kind="warn">autocorrigido</Chip>}</td>
           <td style={{ maxWidth: 380 }}>{c.error?.message ?? "—"}</td><td>{c.verdict ? <Status s={c.verdict.decision} /> : "—"}</td>
           <td className="mono">{c.machine ?? "—"}</td><td>{c.evidences}</td><td>{c.duration_ms ? fmtDur(c.duration_ms / 1000) : "—"}</td></tr>)}</tbody></table></div>
     </Card>

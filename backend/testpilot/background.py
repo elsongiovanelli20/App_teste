@@ -30,6 +30,10 @@ async def run_job(job: dict) -> None:
         from testpilot.services.executions import write_report
         await write_report(p["execution_id"])
         await _gate_after_execution(p["execution_id"])
+        await _notify_execution(p["execution_id"])
+    elif kind == "notify":
+        from testpilot.services.notify import deliver
+        await deliver(p["delivery_id"], p["message"])
     elif kind == "analyze_repo":
         from testpilot.services.repo_analysis import analyze_repo
         await analyze_repo(p["repo_id"])
@@ -55,6 +59,31 @@ async def _gate_after_execution(execution_id: int) -> None:
         await evaluate_gate(e["project_id"], "story", ref["story"], execution_id, ref["story"])
     elif e["trigger"] == "release" and ref.get("release"):
         await evaluate_gate(e["project_id"], "release", str(ref["release"]), execution_id)
+
+
+async def _notify_execution(execution_id: int) -> None:
+    """Avisa o fim da execução; com falha ou regressão, inclui as causas (grupos de falha) novas."""
+    from testpilot.services.notify import emit
+    async with connection() as conn:
+        e = await conn.fetchrow("SELECT e.id, e.code, e.status, e.summary, e.build_label, e.project_id, p.name project, pl.name plan "
+                                "FROM run.executions e JOIN core.projects p ON p.id=e.project_id LEFT JOIN plan.plans pl ON pl.id=e.plan_id "
+                                "WHERE e.id=$1", execution_id)
+        if not e:
+            return
+        s = e["summary"] or {}
+        bad = (s.get("failed", 0) + s.get("regression", 0)) > (s.get("quarantined", 0) or 0)
+        new = await conn.fetch("SELECT title FROM run.failure_signatures WHERE first_execution_id=$1 ORDER BY occurrences DESC LIMIT 5", execution_id)
+        facts = {"Projeto": e["project"], "Plano": e["plan"], "Build": e["build_label"],
+                 "Resultado": f"{s.get('passed', 0)}/{s.get('total', 0)} passaram", "Regressões": s.get("regression") or None,
+                 "Falhas": s.get("failed") or None, "Em quarentena": s.get("quarantined") or None, "Causas novas": len(new) or None}
+        text = ("Causas novas:\n" + "\n".join(f"- {r['title']}" for r in new)) if new else ""
+        title = f"{e['code']} · {e['plan'] or 'execução'}: " + ("regressão" if s.get("regression") else "falhou" if bad else "passou")
+        async with conn.transaction():
+            if bad:
+                await emit(conn, "execution_failed", project_id=e["project_id"], title=title, text=text, severity="bad",
+                           facts=facts, path=f"execucoes/{execution_id}")
+            await emit(conn, "execution_finished", project_id=e["project_id"], title=title, text=text,
+                       severity="bad" if bad else "ok", facts=facts, path=f"execucoes/{execution_id}")
 
 
 async def worker_loop(stop: asyncio.Event, concurrency: int = 4) -> None:

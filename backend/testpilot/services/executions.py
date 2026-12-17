@@ -164,7 +164,7 @@ async def executions_get(ctx: Ctx, execution_id: int | None = None, code: str | 
             raise NotFound("execution_not_found", "Execução não encontrada")
         ctx.require_project(e["project_id"])
         e["cases"] = rows(await conn.fetch(
-            """SELECT cr.id, cr.case_code, c.title, cr.status, cr.regression, cr.autocorrected, cr.attempt, cr.current_step,
+            """SELECT cr.id, cr.case_code, c.title, cr.status, cr.regression, cr.autocorrected, cr.quarantined, cr.attempt, cr.current_step,
                       cr.total_steps, cr.duration_ms, cr.error, m.code machine,
                       (SELECT status FROM run.case_runs b WHERE b.execution_id=$2 AND b.case_code=cr.case_code LIMIT 1) baseline_status,
                       (SELECT count(*) FROM run.evidences ev WHERE ev.case_run_id=cr.id) evidences,
@@ -279,6 +279,8 @@ async def handle_runner_event(machine_id: int, ev: dict[str, Any]) -> dict:
             regression = status in ("failed", "error") and bool(b) and b["status"] == "passed" and same_test
             await conn.execute("UPDATE run.case_runs SET status=$2, finished_at=now(), duration_ms=$3, error=$4, regression=$5 WHERE id=$1",
                                cr_id, status, ev.get("duration_ms"), ev.get("error"), regression)
+            from testpilot.services.triage import record_case_result
+            await record_case_result(conn, dict(cr), status, ev.get("error"))
             await queue.enqueue(conn, kind="verdict", payload={"case_run_id": cr_id}, project_id=cr["project_id"],
                                 execution_id=cr["execution_id"], priority=70)
             await _maybe_finalize(conn, cr["execution_id"])
@@ -305,6 +307,14 @@ async def handle_runner_event(machine_id: int, ev: dict[str, Any]) -> dict:
                 await conn.execute("UPDATE agent.sessions SET status='waiting_human' WHERE id=$1", ev["session_id"])
             if cr:
                 await conn.execute("UPDATE run.case_runs SET status='waiting_human' WHERE id=$1", cr_id)
+                from testpilot.services.notify import emit
+                ex_code = await conn.fetchval("SELECT code FROM run.executions WHERE id=$1", cr["execution_id"])
+                await emit(conn, "approval_pending", project_id=cr["project_id"], severity="warn",
+                           title=f"Agente aguardando aprovação · {cr['case_code']}",
+                           text=str(ev.get("reason") or "Ação sensível")[:500],
+                           facts={"Execução": ex_code, "Caso": cr["case_code"],
+                                  "Ação": " ".join(map(str, [(ev.get("action") or {}).get("tool", ""), *((ev.get("action") or {}).get("args") or [])]))[:200]},
+                           path="agentes")
             ev["approval_id"] = aid
         elif t == "agent_session_finished":
             await conn.execute("UPDATE agent.sessions SET status=$2, finished_at=now() WHERE id=$1", ev["session_id"], ev.get("status", "finished"))
@@ -332,7 +342,8 @@ async def _maybe_finalize(conn, execution_id: int) -> None:
                   count(*) FILTER (WHERE status IN ('failed','error') AND NOT regression) failed,
                   count(*) FILTER (WHERE regression) regression, count(*) FILTER (WHERE status='blocked') blocked,
                   count(*) FILTER (WHERE autocorrected AND status='passed') autocorrected,
-                  count(*) FILTER (WHERE status='skipped') skipped, sum(duration_ms) duration_ms
+                  count(*) FILTER (WHERE status='skipped') skipped, sum(duration_ms) duration_ms,
+                  count(*) FILTER (WHERE quarantined AND status IN ('failed','error')) quarantined
            FROM run.case_runs WHERE execution_id=$1""", execution_id)
     summary = {k: int(s[k] or 0) for k in s.keys()}
     status = "passed" if summary["passed"] == summary["total"] else ("failed" if summary["passed"] == 0 else "partial")
