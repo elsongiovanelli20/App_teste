@@ -18,6 +18,13 @@ function Get-DataDir {
     return $new
 }
 
+# O instalador NSIS é 32 bits: a entrada de "Programas e Recursos" fica em WOW6432Node. Remove das duas visões.
+function Remove-UninstallKey($Key) {
+    foreach ($root in "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall", "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall") {
+        Remove-Item "$root\$Key" -Recurse -ErrorAction SilentlyContinue
+    }
+}
+
 # Para e remove as tarefas das versões com nome antigo (TestPilot AI 1.0, Orqion Qortex 1.1-1.3)
 # e encerra o servidor antigo, liberando a porta. Banco, cofre, licença e dados ficam.
 function Remove-LegacyInstall {
@@ -47,7 +54,7 @@ function Remove-LegacyInstall {
         if ((Test-Path $d) -and -not $hadRunner[$o.Name] -and ($PSScriptRoot -notlike "$d*")) {
             Start-Sleep 2
             Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue
-            Remove-Item "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$($o.Key)" -Recurse -ErrorAction SilentlyContinue
+            Remove-UninstallKey $o.Key
             if (-not (Test-Path $d)) { Write-Ok "Versão antiga ($($o.Name)) removida de $d" }
         }
     }
