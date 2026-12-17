@@ -13,7 +13,7 @@ import { ReportsPage } from "./pages/Reports";
 import { AccountPage } from "./pages/Account";
 import { TriagePage } from "./pages/Triage";
 
-export const VERSION = "1.3";
+export const VERSION = "1.3.1";
 
 // Menu agrupado pelo momento de uso: preparar → planejar → executar → avaliar; a administração fica num item só (com abas).
 type NavItem = [string, string, IconName, string?, string?];   // rota, rótulo, ícone, módulo de licença, permissão
@@ -116,11 +116,11 @@ export default function App() {
 
   const [page, ...rest] = hash.split("/");
   const current = ALL_ITEMS.find(i => i.route && (hash === i.route || hash.startsWith(i.route + "/"))) ?? (page === "conta" ? { label: "Minha conta" } : page === "config" ? { label: "Configurações" } : ALL_ITEMS[0]);
-  useEffect(() => { document.title = `${current?.label ?? "Orqion Qortex"} · Orqion Qortex`; }, [current?.label]);
+  useEffect(() => { document.title = `${current?.label ?? "Orqion Provixa"} · Orqion Provixa`; }, [current?.label]);
 
   const toastEl = <Toasts items={toasts} dismiss={dismiss} />;
   if (!boot) return <div className="lockwrap"><span className="spin" style={{ color: "#fff", width: 28, height: 28 }} role="status" aria-label="Carregando" /></div>;
-  if (boot.error) return <div className="lockwrap"><div className="lockcard"><h1>Servidor indisponível</h1><p className="sub">Verifique se o serviço do Orqion Qortex está em execução e recarregue a página.</p>
+  if (boot.error) return <div className="lockwrap"><div className="lockcard"><h1>Servidor indisponível</h1><p className="sub">Verifique se o serviço do Orqion Provixa está em execução e recarregue a página.</p>
     <button className="btn p" onClick={() => { setBoot(null); loadBoot(); }}>Tentar de novo</button></div></div>;
 
   if (boot.needs_setup) {
@@ -175,7 +175,7 @@ export default function App() {
       </div>
       <div className="scrim" onClick={() => setMenuOpen(false)} />
       <nav className="side" aria-label="Navegação principal">
-        <div className="brand"><Logo /><div><b>Orqion Qortex</b><small>Testes com IA · on-premise · v{VERSION}</small></div></div>
+        <div className="brand"><Logo /><div><b>Orqion Provixa</b><small>Testes com IA · on-premise · v{VERSION}</small></div></div>
         <div className="side-proj">{projects.length > 0 ? <ProjectSelect /> : <a className="projchip" href="#/"><span className="projdot">+</span><span className="pc-t"><small>Projeto</small><b>Criar o primeiro</b></span></a>}</div>
         <button className="search-trigger" onClick={() => setPalette(true)}><Icon name="search" size={14} />Ir para…<kbd>Ctrl K</kbd></button>
         <div className="navscroll">

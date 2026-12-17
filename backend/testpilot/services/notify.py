@@ -124,8 +124,8 @@ async def channel_test(ctx: Ctx, channel_id: int) -> dict:
     """Envia uma mensagem de teste agora e devolve o resultado."""
     async with transaction() as conn:
         did = await conn.fetchval("INSERT INTO core.notification_deliveries (channel_id, event, title) VALUES ($1,'test',$2) RETURNING id",
-                                  channel_id, "Teste de notificação do Orqion Qortex")
-    msg = {"event": "test", "title": "Teste de notificação do Orqion Qortex", "severity": "info",
+                                  channel_id, "Teste de notificação do Orqion Provixa")
+    msg = {"event": "test", "title": "Teste de notificação do Orqion Provixa", "severity": "info",
            "text": "Se você está vendo esta mensagem, o canal está configurado corretamente.", "facts": {}, "link": None}
     return await deliver(did, msg, retry=False)
 
@@ -169,7 +169,7 @@ def build_payload(kind: str, m: dict) -> dict:
             body.append({"type": "FactSet", "facts": [{"title": k, "value": v} for k, v in facts]})
         card = {"type": "AdaptiveCard", "$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "version": "1.4", "body": body}
         if m.get("link"):
-            card["actions"] = [{"type": "Action.OpenUrl", "title": "Abrir no Qortex", "url": m["link"]}]
+            card["actions"] = [{"type": "Action.OpenUrl", "title": "Abrir no Provixa", "url": m["link"]}]
         return {"type": "message", "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive", "content": card}]}
     lines = "\n".join(f"• {k}: {v}" for k, v in facts)
     if kind == "slack":
@@ -177,7 +177,7 @@ def build_payload(kind: str, m: dict) -> dict:
         if m.get("text") or lines:
             blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": "\n".join(x for x in (m.get("text"), lines) if x)[:2900]}})
         if m.get("link"):
-            blocks.append({"type": "actions", "elements": [{"type": "button", "text": {"type": "plain_text", "text": "Abrir no Qortex"}, "url": m["link"]}]})
+            blocks.append({"type": "actions", "elements": [{"type": "button", "text": {"type": "plain_text", "text": "Abrir no Provixa"}, "url": m["link"]}]})
         return {"text": m["title"], "blocks": blocks}
     if kind == "google_chat":
         return {"text": "\n".join(x for x in (f"*{m['title']}*", m.get("text"), lines, m.get("link")) if x)}
@@ -196,14 +196,14 @@ async def deliver(delivery_id: int, msg: dict, *, transport=None, retry: bool = 
         url = await secret_value(conn, secret_id=d["url_secret_id"])
         sign = await secret_value(conn, secret_id=d["signing_secret_id"]) if d["signing_secret_id"] else None
     body = json.dumps(build_payload(d["kind"], msg), ensure_ascii=False).encode()
-    headers = {"Content-Type": "application/json", "User-Agent": "OrqionQortex-Notify/1.3"}
+    headers = {"Content-Type": "application/json", "User-Agent": "OrqionProvixa-Notify/1.3"}
     if d["kind"] == "webhook":
         ts = str(int(time.time()))
-        headers["X-Qortex-Event"] = msg["event"]
-        headers["X-Qortex-Delivery"] = str(delivery_id)
-        headers["X-Qortex-Timestamp"] = ts
+        headers["X-Provixa-Event"] = msg["event"]
+        headers["X-Provixa-Delivery"] = str(delivery_id)
+        headers["X-Provixa-Timestamp"] = ts
         if sign:   # assinatura sobre "timestamp.corpo": o receptor rejeita reenvio velho e corpo alterado
-            headers["X-Qortex-Signature"] = "sha256=" + hmac.new(sign.encode(), ts.encode() + b"." + body, hashlib.sha256).hexdigest()
+            headers["X-Provixa-Signature"] = "sha256=" + hmac.new(sign.encode(), ts.encode() + b"." + body, hashlib.sha256).hexdigest()
     status, err, code = "failed", None, None
     try:
         async with httpx.AsyncClient(timeout=15, follow_redirects=False, transport=transport, trust_env=False) as c:

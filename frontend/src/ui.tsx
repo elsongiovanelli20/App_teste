@@ -181,15 +181,14 @@ function ProjectPicker({ allowAll }: { allowAll: boolean }) {
 }
 
 export function Logo({ size = 30 }: { size?: number }) {
-  // "Q" estilizado: anel (ciclo de teste) com o traço de verificação saindo dele.
+  // "P" de Provixa com o sinal de verificação dentro: a prova de que o sistema faz o que deve.
   // id do degradê único por instância: com ids repetidos, a cópia escondida (barra do celular) apagaria o fundo das outras
-  const gid = "qg" + useId().replace(/[^a-zA-Z0-9]/g, "");
+  const gid = "pg" + useId().replace(/[^a-zA-Z0-9]/g, "");
   return <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true">
     <defs><linearGradient id={gid} x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#6366F1" /><stop offset="1" stopColor="#06B6D4" /></linearGradient></defs>
     <rect x="1" y="1" width="30" height="30" rx="9" fill={`url(#${gid})`} />
-    <circle cx="15" cy="15" r="7.2" stroke="#fff" strokeWidth="2.6" fill="none" />
-    <path d="M12 15.2l2.3 2.3 4.4-4.7" stroke="#fff" strokeWidth="2.3" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-    <path d="M20 20l4.2 4.2" stroke="#fff" strokeWidth="2.8" strokeLinecap="round" />
+    <path d="M10.5 24.5V7.5h6.2a6 6 0 0 1 0 12h-6.2" stroke="#fff" strokeWidth="2.8" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M14.1 13.6l1.9 1.9 3.3-3.6" stroke="#fff" strokeWidth="2.3" fill="none" strokeLinecap="round" strokeLinejoin="round" />
   </svg>;
 }
 

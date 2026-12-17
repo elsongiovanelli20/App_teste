@@ -1,4 +1,4 @@
-# Orqion Qortex 1.3 · Triagem de falhas, defeitos, quarentena e notificações
+# Orqion Provixa 1.3 · Triagem de falhas, defeitos, quarentena e notificações
 
 Quatro lacunas que mais custavam tempo ao time de QA:
 - 30 casos quebrados pela mesma causa viravam 30 investigações;
@@ -43,11 +43,11 @@ Quatro lacunas que mais custavam tempo ao time de QA:
   - **alertas de observabilidade** (máquina sem sinal, taxa de sucesso baixa, licença vencendo). Antes eles só
     ficavam na tela.
 - O Teams usa cartão adaptativo (Workflows); o Slack, blocos com botão; o Google Chat, texto. O webhook genérico
-  manda JSON com `X-Qortex-Signature: sha256=HMAC(segredo, timestamp + "." + corpo)` e `X-Qortex-Timestamp`.
+  manda JSON com `X-Provixa-Signature: sha256=HMAC(segredo, timestamp + "." + corpo)` e `X-Provixa-Timestamp`.
 - A URL do webhook é tratada como segredo: fica no cofre e a API só mostra o host.
 - A entrega vai pela fila: até 4 tentativas para erro de rede, 5xx ou 429; um 4xx falha de vez. O botão **Testar** e o
   histórico de entregas ajudam a configurar.
-- A **URL pública** do Qortex (Integrações) é usada nos links das mensagens e dos defeitos.
+- A **URL pública** do Provixa (Integrações) é usada nos links das mensagens e dos defeitos.
 
 ## Técnico
 - Migração 0011:
@@ -59,3 +59,14 @@ Quatro lacunas que mais custavam tempo ao time de QA:
 - 12 capacidades novas, também disponíveis como ferramentas MCP: `triage.*`, `quarantine.*` e `notifications.*`.
 - Testes: 34 no backend, incluindo o fluxo completo, os quatro rastreadores com transporte simulado, a assinatura
   HMAC e a regra das sugestões.
+
+## 1.3.1 · Novo nome: Orqion Provixa
+
+O produto passa a se chamar **Orqion Provixa** (antes Orqion Qortex), com um ícone novo: um "P" com o sinal de verificação dentro. O ícone aparece na interface, no favicon, nos atalhos, no instalador e em Programas e Recursos.
+
+Nada muda nos dados:
+- O banco, a licença, o cofre e as configurações continuam onde estão. A pasta de dados antiga (`C:\ProgramData\OrqionQortex` ou `C:\ProgramData\TestPilot`) continua em uso se já existir.
+- O instalador remove as tarefas, os atalhos e a regra de firewall com o nome antigo e registra as novas: "Orqion Provixa Servidor" e "Orqion Provixa Runner".
+- Webhooks de entrada aceitam o cabeçalho novo `X-Provixa-Signature` e continuam aceitando o antigo `X-Qortex-Signature`.
+- As notificações de saída passam a assinar com `X-Provixa-Signature`, `X-Provixa-Timestamp`, `X-Provixa-Event` e `X-Provixa-Delivery`. Se você já tinha um receptor que valida `X-Qortex-*`, atualize o nome do cabeçalho nele.
+- O aplicativo de autenticação (MFA) continua funcionando. Só os novos cadastros aparecem como "Orqion Provixa".

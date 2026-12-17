@@ -100,7 +100,7 @@ def app_env():
 
 def _client(app, ip="127.0.0.1"):
     import httpx
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=(ip, 5555)), base_url="http://qortex.test")
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=(ip, 5555)), base_url="http://provixa.test")
 
 
 async def _login(c, email, pw=PW):

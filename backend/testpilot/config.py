@@ -11,9 +11,13 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 def default_data_dir() -> Path:
     if os.name == "nt":
         base = Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData"))
-        # instalações anteriores (TestPilot AI 1.0) continuam usando a pasta antiga
-        new, old = base / "OrqionQortex", base / "TestPilot"
-        return old if (old / "testpilot.env").exists() and not (new / "testpilot.env").exists() else new
+        # instalações anteriores (TestPilot AI 1.0, Orqion Qortex 1.1-1.3) continuam usando a pasta delas
+        new = base / "OrqionProvixa"
+        if not (new / "testpilot.env").exists():
+            for old in (base / "OrqionQortex", base / "TestPilot"):
+                if (old / "testpilot.env").exists():
+                    return old
+        return new
     return Path(os.environ.get("TP_DATA_DIR", Path.home() / ".testpilot"))
 
 

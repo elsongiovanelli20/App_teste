@@ -250,7 +250,7 @@ def run_picoclaw(runner, job: dict) -> None:
     except OSError:
         pass
 
-    cmd = [exe, "agent", "-m", build_task(job), "--session", f"qortex-{cr}"]
+    cmd = [exe, "agent", "-m", build_task(job), "--session", f"provixa-{cr}"]
     if runner.cfg.get("picoclaw_model"):
         cmd += ["--model", str(runner.cfg["picoclaw_model"])]
     env = safe_env()            # sem TP_RUNNER_TOKEN / segredos do runner

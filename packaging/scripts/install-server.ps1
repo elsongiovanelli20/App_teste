@@ -1,9 +1,9 @@
-﻿# Orqion Qortex - instalação do SERVIDOR (API + MCP + interface web + worker + agendador)
+﻿# Orqion Provixa - instalação do SERVIDOR (API + MCP + interface web + worker + agendador)
 # Windows 10/11 ou Windows Server 2016+. Execute como Administrador (o Setup.exe já faz isso).
 param(
     [int]$Port = 8470,
     [switch]$ListenOnNetwork,               # libera acesso de outras máquinas (runners, navegadores do time)
-    [string]$RootDir = "",                   # diretório raiz de evidências, logs, relatórios e código (padrão C:\OrqionQortex; numa atualização mantém o atual)
+    [string]$RootDir = "",                   # diretório raiz de evidências, logs, relatórios e código (padrão C:\OrqionProvixa; numa atualização mantém o atual)
     [string]$LicensePublicKey = "",          # chave pública do emissor (base64). Se vazio, procura a do gerador nesta máquina
     [string]$PgSuperPassword = "",           # senha do postgres (se o PostgreSQL já existir)
     [string]$PostgresInstaller = "",         # caminho de um instalador EDB já baixado (máquina sem internet)
@@ -14,13 +14,13 @@ Assert-Admin
 $Install = if ($InstallDir) { $InstallDir } else { Split-Path $PSScriptRoot -Parent }
 $Data = Get-DataDir
 $upgrade = Test-Path (Join-Path $Data "testpilot.env")
-if (-not $RootDir -and -not $upgrade) { $RootDir = "C:\OrqionQortex" }
+if (-not $RootDir -and -not $upgrade) { $RootDir = "C:\OrqionProvixa" }
 New-Item -ItemType Directory -Force -Path $Data | Out-Null
 if ($RootDir) { New-Item -ItemType Directory -Force -Path $RootDir | Out-Null }
 $log = Join-Path $Data "instalacao-servidor.log"
 Start-Transcript -Path $log -Append | Out-Null
 
-Write-Host "Orqion Qortex - instalação do servidor" -ForegroundColor White
+Write-Host "Orqion Provixa - instalação do servidor" -ForegroundColor White
 if ($upgrade) { Write-Host "Atualização: mantendo banco, licença, cofre e configuração de $Data" -ForegroundColor White }
 Remove-LegacyInstall
 
@@ -127,7 +127,7 @@ Write-Step "7/8 Serviço (tarefa agendada que sobe com o Windows e reinicia se c
 Register-TPTask -Name $TaskServer -Exe "$Install\venv-server\Scripts\python.exe" -Arguments "-m testpilot serve" -WorkDir "$Install\app\backend"
 Start-ScheduledTask -TaskName $TaskServer
 if ($ListenOnNetwork) {
-    New-NetFirewallRule -DisplayName "Orqion Qortex ($Port)" -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow -ErrorAction SilentlyContinue | Out-Null
+    New-NetFirewallRule -DisplayName "Orqion Provixa ($Port)" -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow -ErrorAction SilentlyContinue | Out-Null
     Write-Ok "Porta $Port liberada no firewall"
 }
 $ok = $false
@@ -136,9 +136,9 @@ if (-not $ok) { Write-Warn2 "O servidor ainda não respondeu. Veja o Agendador d
 
 Write-Step "8/8 Atalhos"
 $url = "http://localhost:$Port/"
-New-Shortcut "$env:Public\Desktop\Orqion Qortex.lnk" "$env:SystemRoot\explorer.exe" $url
-New-Item -ItemType Directory -Force -Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Orqion Qortex" | Out-Null
-New-Shortcut "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Orqion Qortex\Orqion Qortex.lnk" "$env:SystemRoot\explorer.exe" $url
+New-Shortcut "$env:Public\Desktop\Orqion Provixa.lnk" "$env:SystemRoot\explorer.exe" $url -Icon "$Install\scripts\provixa.ico"
+New-Item -ItemType Directory -Force -Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Orqion Provixa" | Out-Null
+New-Shortcut "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Orqion Provixa\Orqion Provixa.lnk" "$env:SystemRoot\explorer.exe" $url  -Icon "$Install\scripts\provixa.ico"
 Push-Location "$Install\app\backend"
 $code = (& "$Install\venv-server\Scripts\python.exe" -m testpilot installation-code).Trim()
 Pop-Location

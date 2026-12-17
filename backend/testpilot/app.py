@@ -28,7 +28,7 @@ from testpilot.security.ratelimit import hook_limiter, login_limiter, mfa_limite
 from testpilot.services import identity
 
 log = logging.getLogger("testpilot")
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024          # fontes (documentos, vídeos curtos)
 MAX_EVIDENCE_BYTES = 300 * 1024 * 1024        # evidências do runner (vídeo/trace)
 EVIDENCE_KINDS = {"screenshot", "video", "log", "har", "trace", "dom", "json", "other"}
@@ -172,7 +172,7 @@ def create_app(*, start_background: bool = True) -> FastAPI:
     # documentação interativa da API só em modo desenvolvimento (em produção use /api/cap e o MCP)
     docs = {"docs_url": "/api/docs", "openapi_url": "/api/openapi.json"} if s.dev_mode else \
         {"docs_url": None, "redoc_url": None, "openapi_url": None}
-    app = FastAPI(title="Orqion Qortex", version=VERSION, lifespan=lifespan, **docs)
+    app = FastAPI(title="Orqion Provixa", version=VERSION, lifespan=lifespan, **docs)
 
     @app.exception_handler(AppError)
     async def app_error(_: Request, e: AppError):
@@ -301,7 +301,7 @@ def create_app(*, start_background: bool = True) -> FastAPI:
         if not await _scope_allows_path(p, root, f):
             raise Forbidden("project_denied", "Sem acesso a este projeto")
         resp = FileResponse(f)
-        # HTML/SVG vindos dos apps testados nunca rodam script na origem do Qortex
+        # HTML/SVG vindos dos apps testados nunca rodam script na origem do Provixa
         resp.headers["Content-Security-Policy"] = SANDBOX_CSP
         if f.suffix.lower() in (".html", ".htm", ".svg", ".xml", ".xhtml"):
             resp.headers["Content-Disposition"] = f'attachment; filename="{f.name}"'
@@ -468,7 +468,8 @@ def create_app(*, start_background: bool = True) -> FastAPI:
             from testpilot.services.admin import secret_value
             key = await secret_value(conn, ref=secret) if secret else None
         # mesma resposta para projeto inexistente e assinatura errada: não revela quais chaves de projeto existem
-        sig = request.headers.get("x-hub-signature-256") or request.headers.get("x-qortex-signature") \
+        sig = request.headers.get("x-hub-signature-256") or request.headers.get("x-provixa-signature") \
+            or request.headers.get("x-qortex-signature") \
             or request.headers.get("x-testpilot-signature") or ""
         if not proj or not key:
             raise Unauthorized("webhook_not_configured",
@@ -477,7 +478,7 @@ def create_app(*, start_background: bool = True) -> FastAPI:
             raise Unauthorized("bad_signature", "Assinatura do webhook inválida")
         license_manager.ensure_module("ci_cd")
         delivery = request.headers.get("x-github-delivery") or request.headers.get("x-gitlab-event-uuid") \
-            or request.headers.get("x-qortex-delivery")
+            or request.headers.get("x-provixa-delivery") or request.headers.get("x-qortex-delivery")
         if delivery:
             async with connection() as conn:
                 fresh = await conn.fetchval("INSERT INTO core.webhook_deliveries (delivery_id, project_id) VALUES ($1,$2) "

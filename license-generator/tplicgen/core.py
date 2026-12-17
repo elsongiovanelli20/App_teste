@@ -126,7 +126,7 @@ class Issuer:
 def write_lic_file(path: Path, issued: dict) -> None:
     """Arquivo .lic: cabeçalho legível + a chave. O app aceita o arquivo inteiro ou só a linha TP1."""
     until = datetime.fromtimestamp(issued["exp"], timezone.utc).strftime("%d/%m/%Y")
-    path.write_text(f"# Orqion Qortex · licença\n# Cliente: {issued['customer']}\n# Válida até: {until}\n"
+    path.write_text(f"# Orqion Provixa · licença\n# Cliente: {issued['customer']}\n# Válida até: {until}\n"
                     f"# Módulos: {', '.join(issued['modules'])}\n{issued['token']}\n", encoding="utf-8")
 
 

@@ -1,22 +1,33 @@
-﻿# Orqion Qortex - funções comuns dos instaladores (PowerShell 5.1: Windows 10/11 e Windows Server 2016+)
+﻿# Orqion Provixa - funções comuns dos instaladores (PowerShell 5.1: Windows 10/11 e Windows Server 2016+)
 $ErrorActionPreference = "Stop"
 # Program Files de 64 bits mesmo se o PowerShell for de 32 bits
 $PF64 = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
-$AppName = "Orqion Qortex"
-$TaskServer = "Orqion Qortex Servidor"
-$TaskRunner = "Orqion Qortex Runner"
-$LegacyTasks = @("TestPilot AI Servidor", "TestPilot AI Runner")
+$AppName = "Orqion Provixa"
+$TaskServer = "Orqion Provixa Servidor"
+$TaskRunner = "Orqion Provixa Runner"
+$LegacyTasks = @("TestPilot AI Servidor", "TestPilot AI Runner", "Orqion Qortex Servidor", "Orqion Qortex Runner")
 
 # Pasta de dados: a da versão 1.0 (TestPilot) é reaproveitada se já existir, para manter banco, cofre e licença
 function Get-DataDir {
-    $new = Join-Path $env:ProgramData "OrqionQortex"; $old = Join-Path $env:ProgramData "TestPilot"
-    if ((Test-Path "$old\testpilot.env") -and -not (Test-Path "$new\testpilot.env")) { return $old }
+    $new = Join-Path $env:ProgramData "OrqionProvixa"
+    if (-not (Test-Path "$new\testpilot.env")) {
+        foreach ($old in (Join-Path $env:ProgramData "OrqionQortex"), (Join-Path $env:ProgramData "TestPilot")) {
+            if (Test-Path "$old\testpilot.env") { return $old }
+        }
+    }
     return $new
 }
 
-# Para e remove as tarefas da versão 1.0 (TestPilot AI) e encerra o servidor antigo, liberando a porta
+# Para e remove as tarefas das versões com nome antigo (TestPilot AI 1.0, Orqion Qortex 1.1-1.3)
+# e encerra o servidor antigo, liberando a porta. Banco, cofre, licença e dados ficam.
 function Remove-LegacyInstall {
-    $hadRunner = [bool](Get-ScheduledTask -TaskName "TestPilot AI Runner" -ErrorAction SilentlyContinue)
+    $olds = @(
+        @{ Name = "TestPilot AI";  Dir = "$PF64\TestPilot AI";  Key = "TestPilotAI";   Runner = "TestPilot AI Runner";
+           Links = @("$env:Public\Desktop\TestPilot AI.lnk", "$env:Public\Desktop\Gerador de Licenças TestPilot.lnk", "$env:Public\Desktop\Navegador de testes (TestPilot).lnk") },
+        @{ Name = "Orqion Qortex"; Dir = "$PF64\Orqion Qortex"; Key = "OrqionQortex";  Runner = "Orqion Qortex Runner";
+           Links = @("$env:Public\Desktop\Orqion Qortex.lnk") })
+    $hadRunner = @{}
+    foreach ($o in $olds) { $hadRunner[$o.Name] = [bool](Get-ScheduledTask -TaskName $o.Runner -ErrorAction SilentlyContinue) }
     foreach ($t in $LegacyTasks) {
         if (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue) {
             Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue
@@ -24,18 +35,21 @@ function Remove-LegacyInstall {
             Write-Ok "Tarefa antiga '$t' removida"
         }
     }
-    Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.ExecutablePath -like "*\TestPilot AI\venv-*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-    Remove-Item "$env:Public\Desktop\TestPilot AI.lnk", "$env:Public\Desktop\Gerador de Licenças TestPilot.lnk", "$env:Public\Desktop\Navegador de testes (TestPilot).lnk" -ErrorAction SilentlyContinue
-    Remove-Item "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\TestPilot AI" -Recurse -ErrorAction SilentlyContinue
-    # a pasta do programa 1.0 só tem código e ambientes Python (os dados ficam em ProgramData): pode sair,
-    # exceto se um runner antigo ainda estiver configurado nela (ele é migrado pelo instalador do runner)
-    $oldDir = "$PF64\TestPilot AI"
-    if ((Test-Path $oldDir) -and -not $hadRunner -and ($PSScriptRoot -notlike "$oldDir*")) {
-        Start-Sleep 2
-        Remove-Item $oldDir -Recurse -Force -ErrorAction SilentlyContinue
-        Remove-Item "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\TestPilotAI" -Recurse -ErrorAction SilentlyContinue
-        if (-not (Test-Path $oldDir)) { Write-Ok "Versão 1.0 (TestPilot AI) removida de $oldDir" }
+    foreach ($o in $olds) {
+        $d = $o.Dir
+        Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.ExecutablePath -like "$d\venv-*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        Remove-Item $o.Links -ErrorAction SilentlyContinue
+        Remove-Item "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\$($o.Name)" -Recurse -ErrorAction SilentlyContinue
+        Get-NetFirewallRule -DisplayName "$($o.Name)*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+        # a pasta do programa antigo só tem código e ambientes Python (os dados ficam em ProgramData): pode sair,
+        # exceto se um runner antigo ainda estiver configurado nela (ele é migrado pelo instalador do runner)
+        if ((Test-Path $d) -and -not $hadRunner[$o.Name] -and ($PSScriptRoot -notlike "$d*")) {
+            Start-Sleep 2
+            Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$($o.Key)" -Recurse -ErrorAction SilentlyContinue
+            if (-not (Test-Path $d)) { Write-Ok "Versão antiga ($($o.Name)) removida de $d" }
+        }
     }
 }
 $ProgressPreference = "SilentlyContinue"

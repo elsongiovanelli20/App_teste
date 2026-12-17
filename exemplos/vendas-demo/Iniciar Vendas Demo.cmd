@@ -6,7 +6,7 @@ where git 1>NUL 2>NUL && (
   git add -A
   git -c user.name=Orqion -c user.email=demo@vendas.local commit -q -m "Vendas Demo: atualizacao"
 ) > git.log 2>&1
-set "PY=C:\Program Files\Orqion Qortex\venv-server\Scripts\python.exe"
+set "PY=C:\Program Files\Orqion Provixa\venv-server\Scripts\python.exe"
 if not exist "%PY%" set "PY=C:\Program Files\TestPilot AI\venv-server\Scripts\python.exe"
 if not exist "%PY%" set "PY=python"
 "%PY%" vendas_demo.py > demo.log 2>&1

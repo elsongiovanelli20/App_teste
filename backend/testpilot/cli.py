@@ -9,7 +9,7 @@ import sys
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(prog="testpilot", description="Orqion Qortex — servidor on-premise")
+    ap = argparse.ArgumentParser(prog="testpilot", description="Orqion Provixa — servidor on-premise")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("serve", help="Sobe API + MCP + worker + agendador")
     sub.add_parser("migrate", help="Aplica as migrações do banco")

@@ -248,7 +248,7 @@ async def triage_defect_draft(ctx: Ctx, signature_id: int, execution_id: int | N
         lines.append(f"*Parecer da IA:* {verdict}")
     if link:
         lines += ["", f"*Evidências (prints, vídeo, logs):* {link}"]
-    lines += ["", "_Aberto pelo Orqion Qortex._"]
+    lines += ["", "_Aberto pelo Orqion Provixa._"]
     title = f"[{e['project_key']}] {s['step_name'] + ': ' if s['step_name'] else ''}{s['title']}"[:240]
     return {"signature_id": signature_id, "title": title, "description": "\n".join(lines), "category": category,
             "category_label": CATEGORIES[category], "diagnosis": diag, "link": link,
@@ -301,7 +301,7 @@ async def push_defect(cfg: dict, token: str, title: str, description: str, *, tr
     system, base, key = cfg.get("system"), (cfg.get("base_url") or "").rstrip("/"), cfg.get("project_key") or ""
     if not key:
         raise AppError("defects_not_configured", "Informe o projeto/repositório do rastreador em Configurações → Integrações")
-    labels = ["qortex", "teste-automatizado"]
+    labels = ["provixa", "teste-automatizado"]
     async with httpx.AsyncClient(timeout=20, follow_redirects=False, transport=transport, trust_env=False) as c:
         if system == "jira":
             auth = (cfg.get("user"), token) if cfg.get("user") else None

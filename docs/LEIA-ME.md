@@ -1,11 +1,11 @@
-# Orqion Qortex 1.2: instalação e primeira licença
+# Orqion Provixa 1.2: instalação e primeira licença
 
 Dois instaladores:
 
 | Arquivo | Para quem | O que instala |
 |---|---|---|
-| `OrqionQortex-Setup-1.2.0.exe` | cliente (e você, para testar) | servidor (API + MCP + interface web + worker + agendador), PostgreSQL, runner opcional |
-| `OrqionQortex-GeradorLicencas-Setup-1.2.0.exe` | **só você** (fornecedor) | gerador de chaves de liberação (interface gráfica e linha de comando) |
+| `OrqionProvixa-Setup-1.2.0.exe` | cliente (e você, para testar) | servidor (API + MCP + interface web + worker + agendador), PostgreSQL, runner opcional |
+| `OrqionProvixa-GeradorLicencas-Setup-1.2.0.exe` | **só você** (fornecedor) | gerador de chaves de liberação (interface gráfica e linha de comando) |
 
 Requisitos: Windows 10/11 ou Windows Server 2016+ (64 bits), PowerShell 5.1 (já vem no Windows), 4 GB de RAM livres e 3 GB de disco. Internet só é necessária se o Python 3.12 ou o PostgreSQL ainda não estiverem instalados. Para máquinas sem internet, coloque `python-3.12.10-amd64.exe` e o instalador do PostgreSQL (EDB) na pasta `prereq` antes de rodar.
 
@@ -21,9 +21,9 @@ Rode o novo Setup com a opção **Servidor** marcada. A migração de banco é a
 
 ## Atualizando a partir do TestPilot AI 1.0
 
-Rode o `OrqionQortex-Setup-1.2.0.exe` com a opção **Servidor** marcada. Ele detecta a versão 1.0 e faz assim:
+Rode o `OrqionProvixa-Setup-1.2.0.exe` com a opção **Servidor** marcada. Ele detecta a versão 1.0 e faz assim:
 - para e remove as tarefas antigas (*TestPilot AI Servidor/Runner*);
-- instala o programa em `C:\Program Files\Orqion Qortex`;
+- instala o programa em `C:\Program Files\Orqion Provixa`;
 - **mantém** banco, licença, cofre, usuários, projetos e o diretório raiz. A configuração continua em `C:\ProgramData\TestPilot`;
 - remove a pasta antiga do programa, quando não há runner antigo configurado nela.
 
@@ -32,14 +32,14 @@ O gerador de licenças continua usando as mesmas chaves (`%APPDATA%\TestPilotLic
 
 ## Passo 1: instalar o gerador e criar suas chaves de emissor
 
-1. Rode `OrqionQortex-GeradorLicencas-Setup-1.2.0.exe`.
+1. Rode `OrqionProvixa-GeradorLicencas-Setup-1.2.0.exe`.
 2. O Gerador abre sozinho. Na primeira vez ele pede uma **senha do emissor** (mínimo 10 caracteres) e cria o par de chaves Ed25519.
 3. **Faça backup** da pasta `%APPDATA%\TestPilotLicenseGenerator`. Ela guarda a chave privada (cifrada com a sua senha) e o registro das licenças emitidas. Sem ela você não consegue renovar licenças dos clientes já instalados.
 4. Na aba **Chave pública**, copie a chave. Ela vai embutida em cada servidor e só serve para *conferir* licenças, nunca para criá-las.
 
 ## Passo 2: instalar o servidor
 
-1. Rode `OrqionQortex-Setup-1.2.0.exe` como administrador e deixe marcado **Servidor**.
+1. Rode `OrqionProvixa-Setup-1.2.0.exe` como administrador e deixe marcado **Servidor**.
 2. Uma janela do PowerShell mostra as 8 etapas: Python, pacotes (offline), PostgreSQL (16, ou 15 no Windows Server 2016), banco, chave pública, configuração, migrações e inicialização automática.
    - Se o Gerador estiver na mesma máquina, a chave pública é lida automaticamente. Se não, cole a chave quando for pedida.
 3. No fim, a janela mostra o **código desta instalação** (`TPA-XXXX-XXXX-XXXX-XXXX`) e o navegador abre em `http://localhost:8470`.
@@ -47,7 +47,7 @@ O gerador de licenças continua usando as mesmas chaves (`%APPDATA%\TestPilotLic
 Para runners em outras máquinas acessarem o servidor, reinstale com acesso pela rede:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "C:\Program Files\Orqion Qortex\scripts\install-server.ps1" -ListenOnNetwork
+powershell -ExecutionPolicy Bypass -File "C:\Program Files\Orqion Provixa\scripts\install-server.ps1" -ListenOnNetwork
 ```
 
 ## Passo 3: gerar o seu token
@@ -64,8 +64,8 @@ Depois clique em **Gerar chave** e use **Copiar** ou **Salvar arquivo .lic**.
 **Pela linha de comando:**
 
 ```bat
-"C:\Program Files\Orqion Qortex Gerador de Licencas\tplicgen.cmd" modules
-"C:\Program Files\Orqion Qortex Gerador de Licencas\tplicgen.cmd" issue --customer "Minha Empresa" --fingerprint TPA-XXXX-XXXX-XXXX-XXXX --days 365 --modules all --max-users 25 --max-agents 5 --out minha-empresa.lic
+"C:\Program Files\Orqion Provixa Gerador de Licencas\tplicgen.cmd" modules
+"C:\Program Files\Orqion Provixa Gerador de Licencas\tplicgen.cmd" issue --customer "Minha Empresa" --fingerprint TPA-XXXX-XXXX-XXXX-XXXX --days 365 --modules all --max-users 25 --max-agents 5 --out minha-empresa.lic
 ```
 
 Opções:
@@ -89,7 +89,7 @@ Módulos: `core` (sempre incluído), `scripts`, `agents`, `code_analysis`, `visu
 2. Na máquina de execução, rode o Setup e marque só **Runner**. Ou, se o servidor já estiver instalado nela, rode:
 
    ```powershell
-   powershell -ExecutionPolicy Bypass -File "C:\Program Files\Orqion Qortex\scripts\install-runner.ps1" -Server http://SERVIDOR:8470 -Token tpm_... -Slots 2
+   powershell -ExecutionPolicy Bypass -File "C:\Program Files\Orqion Provixa\scripts\install-runner.ps1" -Server http://SERVIDOR:8470 -Token tpm_... -Slots 2
    ```
 
 3. Instale o runner **na conta do Windows que vai rodar os testes**. Ele sobe quando esse usuário entra no Windows, porque testes de apps desktop (UI Automation) e o navegador logado do usuário precisam de uma sessão interativa. Para um runner sempre disponível, use uma conta dedicada com login automático.
@@ -105,7 +105,7 @@ Módulos: `core` (sempre incluído), `scripts`, `agents`, `code_analysis`, `visu
 
 Nos modos perfil e conectar, o runner executa um caso por vez (o perfil não pode ser compartilhado). Abra o atalho *Navegador de testes (Orqion)*, entre nos sistemas uma vez e pronto.
 
-O perfil é uma pasta própria (`%LOCALAPPDATA%\OrqionQortex\PerfilNavegador`), não o seu perfil pessoal: o Chrome recente bloqueia a depuração remota no perfil padrão, e assim os testes não mexem nos seus favoritos e senhas.
+O perfil é uma pasta própria (`%LOCALAPPDATA%\OrqionProvixa\PerfilNavegador`), não o seu perfil pessoal: o Chrome recente bloqueia a depuração remota no perfil padrão, e assim os testes não mexem nos seus favoritos e senhas.
 
 ### CAPTCHA, hCaptcha, Turnstile
 
@@ -121,17 +121,17 @@ O app não resolve CAPTCHAs de produção por IA.
 
 | O quê | Onde |
 |---|---|
-| Programa | `C:\Program Files\Orqion Qortex` |
-| Configuração (DSN, segredo JWT, chave pública) | `C:\ProgramData\OrqionQortex\testpilot.env` (só administradores) |
-| Cofre (chave mestra protegida por DPAPI) | `C:\ProgramData\OrqionQortex\` |
-| Evidências, logs, relatórios, código gerado | diretório raiz (padrão `C:\OrqionQortex`, alterável em Parametrização → Geral e diretórios) |
-| Logs de instalação e do runner | `C:\ProgramData\OrqionQortex\*.log` |
-| Inicialização automática | Agendador de Tarefas: *Orqion Qortex Servidor* (SYSTEM, na inicialização) e *Orqion Qortex Runner* (ao entrar) |
+| Programa | `C:\Program Files\Orqion Provixa` |
+| Configuração (DSN, segredo JWT, chave pública) | `C:\ProgramData\OrqionProvixa\testpilot.env` (só administradores) |
+| Cofre (chave mestra protegida por DPAPI) | `C:\ProgramData\OrqionProvixa\` |
+| Evidências, logs, relatórios, código gerado | diretório raiz (padrão `C:\OrqionProvixa`, alterável em Parametrização → Geral e diretórios) |
+| Logs de instalação e do runner | `C:\ProgramData\OrqionProvixa\*.log` |
+| Inicialização automática | Agendador de Tarefas: *Orqion Provixa Servidor* (SYSTEM, na inicialização) e *Orqion Provixa Runner* (ao entrar) |
 | MCP (todas as funções) | `http://SERVIDOR:8470/mcp` com `Authorization: Bearer tpk_...` (token criado em Usuários e acesso → Tokens de API) |
 
 ## Desinstalar
 
-Use **Configurações do Windows → Aplicativos → Orqion Qortex → Desinstalar**. O banco PostgreSQL, o diretório raiz e as chaves do gerador são mantidos de propósito.
+Use **Configurações do Windows → Aplicativos → Orqion Provixa → Desinstalar**. O banco PostgreSQL, o diretório raiz e as chaves do gerador são mantidos de propósito.
 
 ## Limitações conhecidas desta versão
 

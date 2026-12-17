@@ -1,4 +1,4 @@
-# Orqion Qortex 1.2: segurança, visual novo e recursos de conta
+# Orqion Provixa 1.2: segurança, visual novo e recursos de conta
 
 A versão 1.2 corrige falhas de segurança encontradas na revisão da 1.1, renova a interface e acrescenta recursos de autogestão de conta. A atualização aplica a migração `0009_security_hardening.sql` automaticamente e mantém todos os dados.
 

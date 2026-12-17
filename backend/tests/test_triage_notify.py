@@ -47,7 +47,7 @@ def test_defects_setting_validation():
 
 def test_payloads_per_channel():
     m = {"event": "execution_failed", "title": "E-1 falhou", "text": "Causas novas", "severity": "bad",
-         "facts": {"Projeto": "ERP", "Vazio": None}, "link": "https://qortex/#/execucoes/1"}
+         "facts": {"Projeto": "ERP", "Vazio": None}, "link": "https://provixa/#/execucoes/1"}
     t = notify.build_payload("teams", m)
     card = t["attachments"][0]["content"]
     assert card["type"] == "AdaptiveCard" and card["actions"][0]["url"].endswith("/execucoes/1")
@@ -107,11 +107,11 @@ async def test_clusters_quarantine_gate_and_notifications(db):
         pid, eid, (c1, c2, c3, c4) = await _setup_execution(conn)
         # canal genérico assinado, ouvindo todos os eventos
         ctx = Ctx(principal=SYSTEM)
-    ch = await notify.channel_save(ctx, name="CI", kind="webhook", events=list(notify.EVENTS), url="https://hooks.acme/qortex",
+    ch = await notify.channel_save(ctx, name="CI", kind="webhook", events=list(notify.EVENTS), url="https://hooks.acme/provixa",
                                    signing_secret="s" * 24)
     assert ch["url_host"] == "hooks.acme"
     listed = await notify.channels_list(ctx)
-    assert "hooks.acme/qortex" not in json.dumps(listed, default=str)   # a URL não volta pela API
+    assert "hooks.acme/provixa" not in json.dumps(listed, default=str)   # a URL não volta pela API
 
     q = await triage.quarantine_add(ctx, project_id=pid, case_code="C4", reason="instável: TICKET-1", days=7)
     with pytest.raises(AppError):
@@ -170,8 +170,8 @@ async def test_clusters_quarantine_gate_and_notifications(db):
     r = await notify.deliver(p["delivery_id"], p["message"], transport=httpx.MockTransport(handler))
     assert r["ok"]
     req = got["req"]
-    expect = hmac.new(b"s" * 24, req.headers["x-qortex-timestamp"].encode() + b"." + req.content, hashlib.sha256).hexdigest()
-    assert req.headers["x-qortex-signature"] == "sha256=" + expect
+    expect = hmac.new(b"s" * 24, req.headers["x-provixa-timestamp"].encode() + b"." + req.content, hashlib.sha256).hexdigest()
+    assert req.headers["x-provixa-signature"] == "sha256=" + expect
 
     # falha 500 vai para nova tentativa (exceção para a fila); 400 falha de vez
     async with connection() as conn:

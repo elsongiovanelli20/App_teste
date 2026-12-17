@@ -1,4 +1,4 @@
-﻿# Orqion Qortex - instalação do RUNNER (máquina de execução: navegador, app desktop, agente, telemetria)
+﻿# Orqion Provixa - instalação do RUNNER (máquina de execução: navegador, app desktop, agente, telemetria)
 # Instale na conta do usuário que vai rodar os testes: o runner sobe quando esse usuário entra no Windows,
 # porque apps desktop (UI Automation) e o navegador logado do usuário precisam de uma sessão interativa.
 param(
@@ -21,7 +21,7 @@ if ((Test-Path $oldCfg) -and (-not $Server -or -not $Token)) {
 }
 foreach ($t in $LegacyTasks) { if ($t -like "*Runner") { Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName $t -Confirm:$false -ErrorAction SilentlyContinue } }
 
-if (-not $Server) { $Server = Read-Host "Endereço do servidor Orqion Qortex (ex.: http://servidor:8470)" }
+if (-not $Server) { $Server = Read-Host "Endereço do servidor Orqion Provixa (ex.: http://servidor:8470)" }
 if (-not $Token) { $Token = Read-Host "Token do runner (tpm_...)" }
 
 Write-Step "1/5 Python 3.12"
@@ -33,7 +33,7 @@ New-Venv $py "$Install\venv-runner" "$Install\wheelhouse" "$Install\requirements
 Write-Step "3/5 Navegador"
 $chrome = @("$PF64\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
 $edge = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$PF64\Microsoft\Edge\Application\msedge.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-$cfg = [ordered]@{ server = $Server.TrimEnd("/"); token = $Token; slots = $Slots; work_dir = "C:\OrqionQortexRunner"; headless = $(if ($ShowBrowser) { "0" } else { "1" }); browser_mode = $BrowserMode }
+$cfg = [ordered]@{ server = $Server.TrimEnd("/"); token = $Token; slots = $Slots; work_dir = "C:\OrqionProvixaRunner"; headless = $(if ($ShowBrowser) { "0" } else { "1" }); browser_mode = $BrowserMode }
 if ($chrome) { $cfg.browser_executable = $chrome; Write-Ok "Usando Google Chrome: $chrome" }
 elseif ($edge) { $cfg.browser_executable = $edge; Write-Ok "Usando Microsoft Edge: $edge" }
 else {
@@ -43,7 +43,7 @@ else {
 }
 
 if ($BrowserMode -ne "isolated") {
-    $profileDir = Join-Path $env:LOCALAPPDATA "OrqionQortex\PerfilNavegador"
+    $profileDir = Join-Path $env:LOCALAPPDATA "OrqionProvixa\PerfilNavegador"
     New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
     $cfg.profile_dir = $profileDir
     $cfg.cdp_url = "http://127.0.0.1:9222"

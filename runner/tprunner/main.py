@@ -24,7 +24,7 @@ from pathlib import Path
 
 import httpx
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 
 
 def load_config() -> dict:
@@ -156,7 +156,7 @@ class Runner:
 
     # ---------- laço principal ----------
     def run_forever(self) -> None:
-        print(f"Orqion Qortex runner {VERSION} · {socket.gethostname()} · capacidades: {', '.join(self.caps)}")
+        print(f"Orqion Provixa runner {VERSION} · {socket.gethostname()} · capacidades: {', '.join(self.caps)}")
         threading.Thread(target=self._hb_loop, daemon=True).start()
         while not self.stop.is_set():
             free = self.slots - len(self.active)

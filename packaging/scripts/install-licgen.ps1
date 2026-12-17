@@ -1,4 +1,4 @@
-﻿# Orqion Qortex - instalação do GERADOR DE LICENÇAS (uso exclusivo do fornecedor)
+﻿# Orqion Provixa - instalação do GERADOR DE LICENÇAS (uso exclusivo do fornecedor)
 . "$PSScriptRoot\common.ps1"
 Assert-Admin
 Remove-Item "$env:Public\Desktop\Gerador de Licenças TestPilot.lnk" -ErrorAction SilentlyContinue
@@ -14,10 +14,10 @@ if ($LASTEXITCODE) { Write-Warn2 "Tkinter indisponível neste Python: a interfac
 
 Write-Step "3/3 Atalhos"
 $pyw = "$Install\venv-licgen\Scripts\pythonw.exe"
-$dir = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Orqion Qortex"
+$dir = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Orqion Provixa"
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
-New-Shortcut "$dir\Gerador de Licenças.lnk" $pyw "-m tplicgen gui" "$Install\app\license-generator"
-New-Shortcut "$env:Public\Desktop\Gerador de Licenças Orqion.lnk" $pyw "-m tplicgen gui" "$Install\app\license-generator"
+New-Shortcut "$dir\Gerador de Licenças.lnk" $pyw "-m tplicgen gui" "$Install\app\license-generator" -Icon "$Install\scripts\provixa.ico"
+New-Shortcut "$env:Public\Desktop\Gerador de Licenças Orqion.lnk" $pyw "-m tplicgen gui" "$Install\app\license-generator" -Icon "$Install\scripts\provixa.ico"
 @"
 @echo off
 cd /d "$Install\app\license-generator"

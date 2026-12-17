@@ -1,4 +1,4 @@
-# Orqion Qortex: arquitetura
+# Orqion Provixa: arquitetura
 
 ```
  Navegador (React)     Claude/IDE/CI (MCP)      Webhooks Git/BPM

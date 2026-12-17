@@ -38,7 +38,7 @@ def burn_password_check(pw: str) -> None:
 
 
 # senhas óbvias recusadas mesmo cumprindo tamanho/letras/números
-_COMMON = {"password123", "senha123456", "123456789abc", "qwerty123456", "admin1234567", "orqionqortex1", "testpilot123",
+_COMMON = {"password123", "senha123456", "123456789abc", "qwerty123456", "admin1234567", "orqionprovixa1", "orqionqortex1", "testpilot123",
            "abcdef123456", "mudar123456", "trocar123456", "senha1234567", "password1234"}
 
 
@@ -67,7 +67,7 @@ def new_totp_secret() -> str:
 
 
 def totp_uri(secret: str, email: str) -> str:
-    return pyotp.TOTP(secret).provisioning_uri(name=email, issuer_name="Orqion Qortex")
+    return pyotp.TOTP(secret).provisioning_uri(name=email, issuer_name="Orqion Provixa")
 
 
 def totp_step(secret: str, code: str, *, now: float | None = None) -> int | None:

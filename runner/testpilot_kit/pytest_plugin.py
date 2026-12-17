@@ -9,7 +9,7 @@ from testpilot_kit import TP, AgentRequired
 
 
 def pytest_configure(config):
-    config.addinivalue_line("markers", "tp_case(code, title, reqs): caso do plano Orqion Qortex")
+    config.addinivalue_line("markers", "tp_case(code, title, reqs): caso do plano Orqion Provixa")
 
 
 @pytest.fixture

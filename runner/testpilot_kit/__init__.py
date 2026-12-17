@@ -169,7 +169,7 @@ class TP:
         c = real[0]
         self._screenshot("desafio_captcha")
         self.emit(type="human_needed", reason=f"Desafio {c['vendor']} com chave real na tela (sitekey {c.get('sitekey') or '?'}). "
-                  "Resolva na tela da máquina de teste e confirme no Orqion Qortex. Para evitar a pausa, use chaves de teste ou um header de liberação no ambiente.",
+                  "Resolva na tela da máquina de teste e confirme no Orqion Provixa. Para evitar a pausa, use chaves de teste ou um header de liberação no ambiente.",
                   vendor=c["vendor"], headless=self.headless)
         resume = self.events_file.with_name("resume.json")
         end = time.time() + float(os.environ.get("TP_HUMAN_TIMEOUT_S", "900"))

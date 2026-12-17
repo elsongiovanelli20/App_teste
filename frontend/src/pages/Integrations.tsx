@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api, fmtDate } from "../api";
 import { Card, Chip, Icon, Modal, Status, useAction, useApp, useCap } from "../ui";
 
-// Configurações → Integrações: rastreador de defeitos, endereço público do Qortex e canais de notificação.
+// Configurações → Integrações: rastreador de defeitos, endereço público do Provixa e canais de notificação.
 const SYSTEMS: [string, string, string][] = [
   ["none", "Nenhum", "Só copiar o texto ou vincular manualmente"], ["jira", "Jira", "Cloud (usuário + token de API) ou Server/DC (token pessoal)"],
   ["azure_devops", "Azure DevOps", "Work item via token pessoal (PAT)"], ["github", "GitHub", "Issue no repositório (token fine-grained)"],
@@ -31,9 +31,9 @@ export function IntegrationsPage() {
     st.reload();
   };
   return <div className="stack">
-    <Card title="Endereço do Qortex para links" actions={<span className="sub" style={{ margin: 0 }}>usado em notificações e defeitos</span>}>
+    <Card title="Endereço do Provixa para links" actions={<span className="sub" style={{ margin: 0 }}>usado em notificações e defeitos</span>}>
       <div className="inline" style={{ alignItems: "flex-end" }}>
-        <label className="f" style={{ flex: "1 1 360px" }}>URL pública (como os usuários acessam)<input className="mono" value={pub} onChange={e => setPub(e.target.value)} placeholder="https://qortex.empresa.local" /></label>
+        <label className="f" style={{ flex: "1 1 360px" }}>URL pública (como os usuários acessam)<input className="mono" value={pub} onChange={e => setPub(e.target.value)} placeholder="https://provixa.empresa.local" /></label>
         <button className="btn" disabled={busy} onClick={async () => { await run(() => api.cap("settings.set", { key: "notifications", value: { public_url: pub } }), "Endereço salvo"); st.reload(); }}>Salvar</button>
         {!pub && <button className="btn ghost" onClick={() => setPub(location.origin)}>Usar {location.origin}</button>}
       </div>
@@ -115,7 +115,7 @@ function Channels() {
           placeholder={ed.kind === "teams" ? "https://…logic.azure.com/workflows/… (Workflows do Teams)" : ed.kind === "slack" ? "https://hooks.slack.com/services/…" : "https://…"} /></label>
       {ed.kind === "webhook" && <label className="f">Segredo de assinatura (HMAC-SHA256, opcional, mín. 16)
         <input type="password" value={ed.signing_secret ?? ""} onChange={e => setEd({ ...ed, signing_secret: e.target.value })} autoComplete="new-password" />
-        <span className="sub" style={{ margin: 0 }}>Cabeçalho <span className="mono">X-Qortex-Signature: sha256=HMAC(segredo, timestamp + "." + corpo)</span>, com <span className="mono">X-Qortex-Timestamp</span>.</span></label>}
+        <span className="sub" style={{ margin: 0 }}>Cabeçalho <span className="mono">X-Provixa-Signature: sha256=HMAC(segredo, timestamp + "." + corpo)</span>, com <span className="mono">X-Provixa-Timestamp</span>.</span></label>}
       <div className="lbl">Eventos</div>
       <div className="stack" style={{ gap: 6 }}>{Object.entries(events).map(([k, l]) => <label key={k} className="inline"><input type="checkbox" checked={ed.events.includes(k)}
         onChange={e => setEd({ ...ed, events: e.target.checked ? [...ed.events, k] : ed.events.filter((x: string) => x !== k) })} />{l}</label>)}</div>

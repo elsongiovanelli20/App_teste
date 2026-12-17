@@ -1,4 +1,4 @@
--- Orqion Qortex · 0009 · endurecimento de segurança (1.2)
+-- Orqion Provixa · 0009 · endurecimento de segurança (1.2)
 --  • MFA: segredo pendente (trocar de aparelho não desliga o MFA atual), anti-replay do código TOTP
 --  • sessões: limite de tentativas de MFA por sessão
 --  • senhas: data da última troca

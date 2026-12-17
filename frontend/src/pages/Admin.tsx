@@ -53,7 +53,7 @@ function AgentEngineCard({ value, onSave }: { value: any; onSave: (k: string, v:
         {opt("builtin", "Embutido (recomendado)", "Interpreta os passos em português e pede à IA do servidor só o que não entender. Usa a rota “Agentes de execução” acima, com mascaramento e orçamento.")}
         {opt("picoclaw", "PicoClaw (opcional)", "Agente externo, para casos abertos e com muitos passos. Precisa do picoclaw instalado na máquina de execução e com provedor de IA próprio. Mesmos limites e aprovações.")}
       </div>
-      {v.engine === "picoclaw" && <div className="msg warn">O PicoClaw usa a IA configurada nele (fora do roteamento, do mascaramento e do orçamento do Qortex). Para dados sensíveis, aponte-o para um modelo local.</div>}
+      {v.engine === "picoclaw" && <div className="msg warn">O PicoClaw usa a IA configurada nele (fora do roteamento, do mascaramento e do orçamento do Provixa). Para dados sensíveis, aponte-o para um modelo local.</div>}
       <div className="grid g3">
         <label className="f">Tempo máximo por caso (min)<input type="number" min={1} max={240} value={v.max_minutes ?? 45} onChange={e => setV({ ...v, max_minutes: Number(e.target.value) })} /></label>
         <label className="f">Ações por passo<input type="number" min={1} max={100} value={v.max_actions_per_step ?? 25} onChange={e => setV({ ...v, max_actions_per_step: Number(e.target.value) })} /></label>
