@@ -165,9 +165,10 @@ async def generate(project_id: int, kinds: list[str], user_id: int | None = None
     for kind in kinds:
         base = pdd_heuristic(facts) if kind == "pdd" else sdd_heuristic(facts)
         text, provider = base, "heuristic"
-        compact = json.dumps(facts, ensure_ascii=False, default=str)[:60000]
-        res = await complete("docs", PROMPTS[kind], compact, project_id=project_id,
-                             ground_facts=json.dumps(facts, ensure_ascii=False, default=str))
+        from testpilot.ai.compact import pack
+        compact, saved = pack(facts)
+        res = await complete("docs", PROMPTS[kind], compact[:90000], project_id=project_id,
+                             ground_facts=json.dumps(facts, ensure_ascii=False, default=str), saved_tokens=saved)
         if res and len(res.text.strip()) > 400:
             # o texto da IA vem primeiro; o inventário determinístico fica como anexo verificável
             text = res.text.strip() + "\n\n---\n\n## Anexo — inventário levantado automaticamente\n\n" + base.split("\n", 4)[-1]

@@ -92,12 +92,79 @@ async def _project_facts(conn, project_id: int) -> dict:
                               project_id)
     return {"projeto": dict(p), "ultimas_execucoes": [dict(r) for r in last],
             "ultima_comparacao": dict(ch) if ch else None, "instaveis_30d": [dict(r) for r in flaky],
-            "revisao_codigo": dict(rev) if rev else None}
+            "revisao_codigo": dict(rev) if rev else None,
+            "o_que_o_app_fez_30d": await _activity(conn, project_id)}
+
+
+async def _activity(conn, project_id: int) -> dict:
+    jobs = await conn.fetch("""SELECT kind, status, count(*) n, max(coalesce(finished_at, created_at)) ultimo,
+                                      max(last_error) FILTER (WHERE status IN ('failed','dead')) erro
+                               FROM run.jobs WHERE project_id=$1 AND created_at > now() - interval '30 days' AND kind <> 'case_run'
+                               GROUP BY kind, status ORDER BY 4 DESC LIMIT 30""", project_id)
+    acts = await conn.fetch("SELECT ts, actor_kind, action, target_kind, target_id FROM audit.events WHERE project_id=$1 ORDER BY ts DESC LIMIT 25", project_id)
+    docs = await conn.fetch("SELECT kind, title, status, created_at FROM kb.sources WHERE project_id=$1 ORDER BY created_at DESC LIMIT 15", project_id)
+    plans = await conn.fetch("""SELECT pl.name, v.label, v.status, v.generated_by, (SELECT count(*) FROM plan.cases c WHERE c.version_id=v.id) casos
+                                FROM plan.plans pl JOIN plan.versions v ON v.id=pl.latest_version_id WHERE pl.project_id=$1 ORDER BY pl.id DESC LIMIT 10""",
+                             project_id)
+    screens = await conn.fetchval("SELECT count(*) FROM map.screens WHERE project_id=$1 AND NOT out_of_scope", project_id)
+    eco = await conn.fetchrow("""SELECT count(*) FILTER (WHERE quality->'replay'->>'mode'='deterministic') sem_ia,
+                                        count(*) FILTER (WHERE quality->'replay'->>'mode'='signals') ia_so_nos_sinais,
+                                        count(*) FILTER (WHERE quality->'replay'->>'mode' IN ('deep','full')) ia_completa
+                                 FROM run.case_runs WHERE project_id=$1 AND created_at > now() - interval '30 days'""", project_id)
+    ai = await conn.fetchrow("""SELECT count(*) chamadas, coalesce(sum(tokens_in + tokens_out),0) tokens, count(*) FILTER (WHERE blocked IS NOT NULL) bloqueadas
+                                FROM ai.calls WHERE project_id=$1 AND created_at > now() - interval '30 days'""", project_id)
+    return {"trabalhos": [dict(r) for r in jobs], "acoes_recentes": [dict(r) for r in acts], "fontes_e_documentos": [dict(r) for r in docs],
+            "planos": [dict(r) for r in plans], "telas_mapeadas": screens, "economia_ia_casos": dict(eco), "uso_ia": dict(ai)}
+
+
+async def _live(conn, project_id: int | None, scope) -> list[dict]:
+    """Execuções na fila, em andamento e as terminadas nas últimas 24 h, com progresso e caso atual."""
+    rs = await conn.fetch("""SELECT e.code, p.key projeto, e.status, e.input_mode, e.queued_at, e.started_at, e.finished_at, pl.name plano,
+                                    count(cr.id) casos, count(cr.id) FILTER (WHERE cr.status NOT IN ('queued','running')) concluidos,
+                                    count(cr.id) FILTER (WHERE cr.status IN ('failed','error')) falhas,
+                                    max(cr.case_code) FILTER (WHERE cr.status='running') caso_atual
+                             FROM run.executions e JOIN core.projects p ON p.id=e.project_id LEFT JOIN plan.plans pl ON pl.id=e.plan_id
+                             LEFT JOIN run.case_runs cr ON cr.execution_id=e.id
+                             WHERE ($1::bigint IS NULL OR e.project_id=$1) AND ($2::bigint[] IS NULL OR e.project_id = ANY($2))
+                               AND (e.status IN ('queued','running') OR e.finished_at > now() - interval '24 hours')
+                             GROUP BY e.id, p.key, pl.name ORDER BY e.queued_at DESC LIMIT 15""", project_id, list(scope) if scope is not None else None)
+    status = {"queued": "na fila", "running": "executando", "passed": "terminou: passou", "failed": "terminou: com falhas", "partial": "terminou: parcial",
+              "aborted": "interrompida", "error": "erro"}
+    return [{**dict(r), "situacao": status.get(r["status"], r["status"])} for r in rs]
+
+
+async def _global_facts(conn, scope) -> dict:
+    ps = await conn.fetch("""SELECT p.id, p.key, p.name, p.app_type,
+                                    (SELECT json_build_object('codigo', e.code, 'status', e.status, 'resumo', e.summary, 'quando', e.finished_at)
+                                       FROM run.executions e WHERE e.project_id=p.id ORDER BY e.queued_at DESC LIMIT 1) ultima
+                             FROM core.projects p WHERE p.archived_at IS NULL AND ($1::bigint[] IS NULL OR p.id = ANY($1)) ORDER BY p.name""",
+                          list(scope) if scope is not None else None)
+    return {"projetos": [dict(r) for r in ps]}
 
 
 def _fallback_answer(question: str, facts: dict) -> str:
+    import re as _re
+    from testpilot.services import manual
     ql = (question or "").lower()
     lines = []
+    if manual.is_about_app(question) and not _re.search(r"\b(falhou|falha|erro|regress)", ql):
+        t = facts.get("como_o_provixa_funciona") or manual.relevant(question)
+        return "\n\n".join(f"**{x['topico']}** — {x['texto']}" for x in t[:2]) + \
+            "\n\n(Resposta do manual do Provixa.IA, sem IA generativa.)"
+    if _re.search(r"status|andamento|rodando|executando|fila|terminou|termin|iniciad|progresso|como est", ql) and facts.get("execucoes_agora") is not None:
+        live = facts["execucoes_agora"]
+        if not live:
+            return "Nenhuma execução na fila, em andamento ou terminada nas últimas 24 horas."
+        out = []
+        for e in live:
+            prog = f"{e['concluidos']}/{e['casos']} casos" + (f", {e['falhas']} com falha" if e["falhas"] else "")
+            cur = f", agora em {e['caso_atual']}" if e.get("caso_atual") else ""
+            out.append(f"• {e['code']} ({e['projeto']}, {e['plano'] or 'sem plano'}): {e['situacao']} — {prog}{cur}.")
+        return "Execuções agora e nas últimas 24 h:\n" + "\n".join(out)
+    if "projetos" in facts and "projeto" not in facts:
+        ps = facts["projetos"]
+        return ("Projetos: " + "; ".join(f"{p['name']} ({p['key']}) — última execução " + (f"{p['ultima']['codigo']} {p['ultima']['status']}" if p.get("ultima") else "nenhuma")
+                                         for p in ps) + "." if ps else "Ainda não há projetos. Use “Testar um app novo” para começar.")
     if "casos" in facts:
         bad = [c for c in facts["casos"] if c["status"] in ("failed", "error", "blocked")]
         s = facts.get("resumo") or {}
@@ -170,17 +237,30 @@ async def assistant_ask(ctx: Ctx, question: str, project_id: int | None = None, 
             ctx.require_project(project_id)
             pid, facts, scope = project_id, await _project_facts(conn, project_id), "projeto"
         else:
-            raise AppError("no_scope", "Informe o caso, a execução ou o projeto")
+            pid, facts, scope = None, await _global_facts(conn, ctx.principal.project_scope), "geral"
+    from testpilot.services import manual
+    facts["como_o_provixa_funciona"] = manual.relevant(question)
+    async with connection() as conn:
+        facts["execucoes_agora"] = await _live(conn, pid, ctx.principal.project_scope)
     hist = [{"role": h.get("role"), "text": str(h.get("text"))[:1500]} for h in (history or [])[-6:] if h.get("role") in ("user", "assistant")]
-    prompt = json.dumps({"escopo": scope, "fatos": facts, "conversa_anterior": hist, "pergunta": question}, ensure_ascii=False, default=str)
-    res = await complete("assistant", ASSISTANT_SYSTEM, prompt[:60000], project_id=pid, ground_facts=prompt)
+    import re as _re
+    status_q = bool(_re.search(r"\b(status|andamento|rodando|executando|na fila|terminou|terminad|iniciad|progresso)\b", question.lower()))
+    if status_q and scope in ("geral", "projeto"):
+        res = None              # status vem exato do banco: sem IA, sem token
+    else:
+        if manual.is_about_app(question) and scope == "geral":
+            facts = {"como_o_provixa_funciona": facts["como_o_provixa_funciona"]}     # pergunta sobre o app: só o manual (poucos tokens)
+        from testpilot.ai.compact import pack
+        prompt, saved = pack({"escopo": scope, "fatos": facts, "conversa_anterior": hist, "pergunta": question})
+        res = await complete("assistant", ASSISTANT_SYSTEM, prompt[:60000], project_id=pid, ground_facts=prompt, saved_tokens=saved)
     if res and res.text.strip():
         answer, provider = res.text.strip(), res.provider
     else:
         answer, provider = _fallback_answer(question, facts), "heuristic"
     sugg = {"caso": ["Por que este caso falhou?", "É defeito do app ou do teste?", "Como reproduzir manualmente?"],
             "execução": ["Resuma os defeitos do produto", "O que mudou desde a versão de referência?", "O que só falha com usuário real?"],
-            "projeto": ["Quais casos estão instáveis?", "Qual a tendência de qualidade?", "Onde investir em testes?"]}[scope]
+            "projeto": ["Quais casos estão instáveis?", "Qual o status das execuções?", "O que o Provixa.IA fez neste projeto?"],
+            "geral": ["Qual o status das execuções?", "Como funciona a economia de IA?", "Como testar um app novo?"]}[scope]
     g = getattr(res, "grounding", None) if res else None
     return {"answer": answer, "provider": provider, "scope": scope, "suggestions": sugg,
             "grounding": g, "grounded": not (g and g.get("unknown"))}

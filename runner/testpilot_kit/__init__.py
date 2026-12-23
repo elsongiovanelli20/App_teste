@@ -720,6 +720,11 @@ class TP:
                 self._human_type(el, label, value)
             else:
                 el.fill(value)
+            try:
+                got = el.input_value(timeout=2000)
+            except Exception:  # noqa: BLE001
+                got = None
+            self.rec.readback(label, value, got, secret=value in (self.credentials.get("senha"),) and bool(value))
             return
         pt = self._ocr_point(label, below=True)
         if pt:

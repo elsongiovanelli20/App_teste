@@ -185,6 +185,11 @@ async def capture(project_id: int, execution_id: int | None, label: str | None =
 
 
 # ---------------- comparação ----------------
+def _pack(obj) -> str:
+    from testpilot.ai.compact import pack
+    return pack(obj)[0]
+
+
 def _f(layer: str, sev: str, kind: str, title: str, detail: str = "", regression: bool = False, where: str = "", **extra) -> dict:
     return {"layer": layer, "severity": sev, "kind": kind, "title": title, "detail": detail, "regression": regression, "where": where, **extra}
 
@@ -440,7 +445,7 @@ async def compare_baselines(project_id: int, from_id: int | None = None, to_id: 
         res = await complete("report", "Você é um QA sênior. Escreva em português do Brasil, direto, para o time de desenvolvimento e o gestor. "
                              "Explique o que mudou entre as versões, as regressões (o que funcionava e quebrou) e o risco de negócio, "
                              "e termine com ações recomendadas numeradas. Não invente nada além dos achados. Máximo 250 palavras.",
-                             json.dumps({"de": a["label"], "para": b["label"], "resumo": summary, "achados": regs}, ensure_ascii=False),
+                             _pack({"de": a["label"], "para": b["label"], "resumo": summary, "achados": regs}),
                              project_id=project_id,
                              ground_facts=json.dumps({"achados": findings, "a": a["label"], "b": b["label"]}, ensure_ascii=False))
         if res and res.text.strip():

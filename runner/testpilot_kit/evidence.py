@@ -215,6 +215,21 @@ FORMS_JS = r"""() => {
   const headings = [...document.querySelectorAll('h1,h2,h3,[role=heading]')].filter(vis).map(h => clean(h.innerText)).filter(Boolean).slice(0, 12);
   return { fields: fields.slice(0, 200), buttons, headings, title: document.title.slice(0, 120) };
 }"""
+# Identidade do elemento alvo (sem valores): tag, tipo, id, name, rótulo associado e a seção/título mais próximo.
+FINGERPRINT_JS = r"""e => {
+  const clean = t => (t || '').replace(/\s+/g, ' ').replace(/[*:]\s*$/, '').trim().slice(0, 80);
+  let label = '';
+  if (e.labels && e.labels.length) label = e.labels[0].innerText;
+  if (!label && e.getAttribute('aria-labelledby')) { const r = document.getElementById(e.getAttribute('aria-labelledby')); label = r ? r.innerText : ''; }
+  label = clean(label || e.getAttribute('aria-label') || e.placeholder || (e.tagName === 'BUTTON' || e.tagName === 'A' ? e.innerText : '') || e.title);
+  let sec = ''; let n = e;
+  for (let i = 0; i < 8 && n && !sec; i++) { n = n.parentElement; if (!n) break;
+    const h = n.querySelector(':scope > h1, :scope > h2, :scope > h3, :scope > legend, :scope > [role=heading]'); if (h) sec = clean(h.innerText); }
+  const form = e.form ? (e.form.id || e.form.name || e.form.getAttribute('action') || '') : '';
+  return { tag: e.tagName.toLowerCase(), type: (e.type || e.getAttribute('role') || '').toLowerCase(), id: e.id || null, name: e.getAttribute('name') || null,
+           label: label || null, section: sec || null, form: form || null };
+}"""
+
 LAYOUT_CODES = {"blank_screen", "no_css", "text_clipped", "text_truncated", "text_overlap", "grid_overlap", "overflow_container",
                 "offscreen_cut", "control_covered", "broken_image", "template_leak", "collapsed"}
 SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
@@ -510,6 +525,8 @@ class Recorder:
     def step_begin(self, n: int, name: str) -> None:
         self.notes: list[str] = []
         self.box = None
+        self.target = None
+        self.read = None
         self._marks = (len(self.console), len(self.network))
         self._url_before = self._url()
         if self.trace and self.ctx is not None:
@@ -547,6 +564,10 @@ class Recorder:
             d["console"] = self.console[c0:c0 + 20]
         if self.network[n0:]:
             d["network"] = self.network[n0:n0 + 20]
+        if self.target:
+            d["target"] = self.target
+        if self.read:
+            d["readback"] = self.read
         # a caixa do alvo só vale se a tela não mudou depois da ação
         if self.box and doc_key(url) == doc_key(self._url_before):
             d["box"] = self.box
@@ -632,6 +653,17 @@ class Recorder:
                 self.box = {k: round(v) for k, v in b.items()}
         except Exception:  # noqa: BLE001
             pass
+        try:   # identidade do alvo: base para detectar "passou, mas mexeu no elemento errado" contra a execução de referência
+            self.target = el.evaluate(FINGERPRINT_JS)
+        except Exception:  # noqa: BLE001
+            self.target = None
+
+    def readback(self, label: str, expected: str, got: str | None, secret: bool) -> None:
+        """Valor lido do campo depois de preencher (sem guardar segredo)."""
+        def norm(v):
+            return re.sub(r"[\s.\-/()]", "", (v or "")).lower()
+        ok = got is not None and (norm(got) == norm(expected) or norm(expected) in norm(got))
+        self.read = {"label": label[:80], "ok": ok, **({} if secret else {"expected": expected[:120], "got": (got or "")[:120]})}
 
     def mark_point(self, x: float, y: float) -> None:
         self.box = {"x": round(x - 14), "y": round(y - 14), "width": 28, "height": 28}

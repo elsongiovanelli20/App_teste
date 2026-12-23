@@ -172,10 +172,15 @@ async def plans_generate(ctx: Ctx, project_id: int, name: str, source_ids: list[
     if not text.strip() and not reqs and not scope_flows.strip():
         raise AppError("no_sources", "Nenhuma fonte processada para gerar o plano")
     structured, provider = None, "heuristico"
+    from testpilot.ai.compact import encode
+    from testpilot.ai.compress import compress_prose
+    async with connection() as conn:
+        gcfg = await conn.fetchval("SELECT value FROM core.settings WHERE key='ai_guard'") or {}
+    doc_text, saved = compress_prose(text, gcfg)
     ai = await complete("plan", PLAN_SYSTEM, (scope_txt + "\n\n" if scope_txt else "")
-                        + f"Requisitos:\n{json.dumps(reqs, ensure_ascii=False)}\n\nRegras de aceitação:\n"
-                        f"{json.dumps(rules, ensure_ascii=False)}\n\nTexto do usuário e documentos:\n{text[:60000]}",
-                        project_id=project_id, confidential=confidential)
+                        + f"Requisitos:\n{encode(reqs)}\n\nRegras de aceitação:\n"
+                        f"{encode(rules)}\n\nTexto do usuário e documentos:\n{doc_text[:60000]}",
+                        project_id=project_id, confidential=confidential, saved_tokens=saved)
     if ai:
         try:
             structured = extract_json(ai.text)

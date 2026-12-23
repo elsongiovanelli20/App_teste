@@ -232,6 +232,21 @@ async def _walk_paths(conn, process_id: int, max_paths: int):
 
 
 # ---------------- processamento (worker) ----------------
+def _markitdown(p: Path) -> str | None:
+    """Microsoft MarkItDown (MIT), quando instalado: Word/Excel/PowerPoint/HTML → Markdown com títulos, listas e tabelas
+    (estrutura que a IA entende melhor e com menos ruído que o texto cru)."""
+    try:
+        from markitdown import MarkItDown
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        r = MarkItDown(enable_plugins=False).convert(str(p))
+        return (r.text_content or "").strip() or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+# ---------------- processamento (worker) ----------------
 def extract_text(path: str, kind: str) -> list[tuple[str, str]]:
     """Devolve [(localizador, texto)]."""
     p = Path(path)
@@ -241,10 +256,31 @@ def extract_text(path: str, kind: str) -> list[tuple[str, str]]:
         from pypdf import PdfReader
         r = PdfReader(io.BytesIO(data))
         return [(f"p. {i + 1}", pg.extract_text() or "") for i, pg in enumerate(r.pages)]
+    if suf in (".docx", ".xlsx", ".pptx", ".html", ".htm", ".xls"):
+        md = _markitdown(p)
+        if md:
+            return [("doc", md)]
     if suf == ".docx":
+        # parágrafos E tabelas, na ordem do documento (especificações guardam campos e regras em tabelas)
         import docx
         d = docx.Document(io.BytesIO(data))
-        return [("doc", "\n".join(par.text for par in d.paragraphs))]
+        out = []
+        for child in d.element.body.iterchildren():
+            tag = child.tag.rsplit("}", 1)[-1]
+            if tag == "p":
+                t = docx.text.paragraph.Paragraph(child, d).text
+                if t.strip():
+                    out.append(t)
+            elif tag == "tbl":
+                t = docx.table.Table(child, d)
+                for r in t.rows:
+                    out.append("| " + " | ".join(c.text.strip().replace("\n", " ") for c in r.cells) + " |")
+        return [("doc", "\n".join(out))]
+    if suf == ".xlsx":
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        return [(ws.title, "\n".join("| " + " | ".join("" if v is None else str(v) for v in r) + " |"
+                                     for r in ws.iter_rows(values_only=True))) for ws in wb.worksheets]
     if suf in (".png", ".jpg", ".jpeg"):
         from testpilot.services.vision import ocr_image
         return [(p.name, "\n".join(t["text"] for t in ocr_image(data)))]

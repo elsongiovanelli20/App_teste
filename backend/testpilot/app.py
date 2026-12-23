@@ -568,6 +568,15 @@ def create_app(*, start_background: bool = True) -> FastAPI:
     async def runner_secret(body: dict, m: dict = Depends(runner)):
         """Credencial do ambiente, entregue só para um trabalho que esta máquina está executando."""
         from testpilot.services.admin import secret_value
+        if body.get("ephemeral"):
+            from testpilot.core import ephemeral
+            async with connection() as conn:
+                eid = await conn.fetchval("SELECT execution_id FROM run.jobs WHERE id=$1 AND leased_by=$2 AND status='leased' "
+                                          "AND (payload->>'ephemeral_credential')::boolean", body["job_id"], m["code"])
+            cred = ephemeral.get(eid) if eid else None
+            if not cred:
+                raise Forbidden("temp_credential_gone", "A senha temporária desta execução expirou ou o servidor reiniciou: inicie de novo informando-a")
+            return {"value": json.dumps(cred, ensure_ascii=False)}
         async with connection() as conn:
             ok = await conn.fetchval("SELECT 1 FROM run.jobs WHERE id=$1 AND leased_by=$2 AND status='leased' "
                                      "AND $3 IN ((payload->>'credential_secret_id')::bigint, (payload->>'bypass_secret_id')::bigint)",

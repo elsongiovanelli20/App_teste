@@ -120,7 +120,11 @@ async def analytics_ai(ctx: Ctx, days: int = 30, project_id: int | None = None) 
                 percentile_cont(0.9) WITHIN GROUP (ORDER BY latency_ms) p90,
                 count(*) FILTER (WHERE grounding IS NOT NULL) grounded_checked,
                 count(*) FILTER (WHERE jsonb_array_length(coalesce(grounding->'unknown','[]'::jsonb)) > 0) ungrounded,
-                count(*) FILTER (WHERE masked) masked FROM ai.calls WHERE {where}""", *args)
+                count(*) FILTER (WHERE masked) masked, coalesce(sum(saved_tokens),0) saved_tokens,
+                count(*) FILTER (WHERE provider='cache') cache_hits FROM ai.calls WHERE {where}""", *args)
+        no_ai = await conn.fetchrow("""SELECT count(*) FILTER (WHERE quality->'replay'->>'mode'='deterministic') no_ai,
+                count(*) FILTER (WHERE quality->'replay'->>'mode'='signals') signals, count(*) FILTER (WHERE quality->'replay'->>'mode' IN ('deep','full')) deep
+                FROM run.case_runs WHERE created_at > now() - make_interval(days => $1) AND ($2::bigint IS NULL OR project_id=$2)""", *args)
         daily = await conn.fetch(f"""SELECT date_trunc('day', created_at)::date d, count(*) calls, count(*) FILTER (WHERE NOT ok AND blocked IS NULL) errors,
                 count(*) FILTER (WHERE blocked IS NOT NULL) blocked, coalesce(sum(tokens_in + tokens_out),0) tokens, coalesce(sum(cost_cents),0) cost
                 FROM ai.calls WHERE {where} GROUP BY 1 ORDER BY 1""", *args)
@@ -143,7 +147,8 @@ async def analytics_ai(ctx: Ctx, days: int = 30, project_id: int | None = None) 
     t["success_rate"] = round(t["ok"] / t["calls"], 3) if t["calls"] else None
     t["grounding_rate"] = round(1 - t["ungrounded"] / t["grounded_checked"], 3) if t["grounded_checked"] else None
     return {"totals": t, "daily": rows(daily), "by_task": rows(by_task), "by_provider": rows(by_provider), "blocks": rows(blocks),
-            "errors": rows(errors), "agent_loops_stopped": loops, "verdicts": dict(verdicts), "guard": guard_cfg}
+            "errors": rows(errors), "agent_loops_stopped": loops, "verdicts": dict(verdicts), "guard": guard_cfg,
+            "economy": {**dict(no_ai), "saved_tokens": t["saved_tokens"], "cache_hits": t["cache_hits"]}}
 
 
 @capability("analytics.layers", permission="executions.read")
@@ -179,4 +184,10 @@ async def analytics_layers(ctx: Ctx, project_id: int | None = None, days: int = 
         modes = await conn.fetchrow("""SELECT count(*) FILTER (WHERE e.input_mode='human') human_runs, count(*) FILTER (WHERE e.input_mode='fast') fast_runs
                     FROM run.executions e WHERE ($1::bigint IS NULL OR e.project_id=$1) AND e.queued_at > now() - make_interval(days => $2)""",
                                     project_id, days)
-    return {"daily": rows(daily), "changes": rows(changes), "reviews": rows(reviews), "modes": dict(modes)}
+        economy = await conn.fetchrow("""SELECT count(*) FILTER (WHERE cr.quality->'replay'->>'mode'='deterministic') no_ai,
+                    count(*) FILTER (WHERE cr.quality->'replay'->>'mode'='signals') signals_ai,
+                    count(*) FILTER (WHERE cr.quality->'replay'->>'mode' IN ('deep','full')) deep_ai,
+                    count(*) FILTER (WHERE cr.quality->'replay'->>'level'='suspect') suspect
+                    FROM run.case_runs cr WHERE cr.created_at > now() - make_interval(days => $2) AND ($1::bigint IS NULL OR cr.project_id=$1)""",
+                                     project_id, days)
+    return {"daily": rows(daily), "changes": rows(changes), "reviews": rows(reviews), "modes": dict(modes), "economy": dict(economy)}

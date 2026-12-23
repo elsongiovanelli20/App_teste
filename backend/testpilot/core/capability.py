@@ -158,4 +158,4 @@ async def invoke(name: str, ctx: Ctx, /, **kwargs: Any) -> Any:
 
 # nunca vão para a trilha de auditoria
 SENSITIVE_ARGS = {"password", "new_password", "current_password", "token", "secret", "content", "code", "value",
-                  "content_base64", "bpmn_xml", "api_key", "current_code"}
+                  "content_base64", "bpmn_xml", "api_key", "current_code", "temp_password", "answer"}

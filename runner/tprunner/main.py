@@ -208,9 +208,11 @@ class Runner:
         for key, var in (("viewport", "TP_VIEWPORT"), ("timezone", "TP_TIMEZONE"), ("clock", "TP_CLOCK"), ("random_seed", "TP_RANDOM_SEED")):
             if (job.get("browser") or {}).get(key):
                 env[var] = str(job["browser"][key])
-        if job.get("credential_secret_id"):
+        if job.get("credential_secret_id") or job.get("ephemeral_credential"):
             try:
-                v = self.post("/api/runner/secret", json={"job_id": job["id"], "secret_id": job["credential_secret_id"]})["value"]
+                req = {"job_id": job["id"], "ephemeral": True} if job.get("ephemeral_credential") else \
+                    {"job_id": job["id"], "secret_id": job["credential_secret_id"]}
+                v = self.post("/api/runner/secret", json=req)["value"]
                 user, pw = parse_credential(v)
                 env["TP_CRED_USER"], env["TP_CRED_PASS"] = user, pw
             except Exception as e:  # noqa: BLE001

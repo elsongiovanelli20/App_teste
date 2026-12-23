@@ -228,14 +228,23 @@ async def triage_defect_draft(ctx: Ctx, signature_id: int, execution_id: int | N
         verdict = await conn.fetchval("SELECT rationale FROM run.verdicts WHERE case_run_id=$1 ORDER BY created_at DESC LIMIT 1",
                                       first["id"]) if first else None
         base = await _public_url(conn)
+        cmp_ref = None
+        if first:
+            from testpilot.services import replay
+            try:
+                cmp_ref = await replay.check(conn, first["id"])
+            except Exception:  # noqa: BLE001
+                cmp_ref = None
     category = classify(s["sample_message"] or s["title"])
     diag = None
     if use_ai:
         from testpilot.ai.providers import complete, extract_json
-        ai = await complete("diagnosis", DIAG_SYSTEM, json.dumps({
+        from testpilot.ai.compact import pack
+        ai = await complete("diagnosis", DIAG_SYSTEM, pack({
             "erro": s["sample_message"], "passo": s["step_name"], "casos": [c["title"] for c in cases][:10],
-            "passos_executados": [{"ord": r["ord"], "passo": r["name"], "status": r["status"]} for r in ran][:40]},
-            ensure_ascii=False), project_id=s["project_id"], confidential=True)
+            "passos_executados": [{"ord": r["ord"], "passo": r["name"], "status": r["status"]} for r in ran][:40],
+            "comparacao_com_ultima_execucao_boa": (cmp_ref or {}).get("signals"),
+            "referencia": (cmp_ref or {}).get("reference")})[0], project_id=s["project_id"], confidential=True)
         if ai:
             try:
                 diag = extract_json(ai.text)

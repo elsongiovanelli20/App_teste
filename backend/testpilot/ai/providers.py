@@ -93,8 +93,14 @@ async def _call(vendor: str, base_url: str, api_key: str | None, model: str, sys
     raise ValueError(f"Fornecedor não suportado: {vendor}")
 
 
+# validade do cache por tarefa (min). Parecer/diagnóstico dependem só dos fatos do caso → podem ser reaproveitados;
+# assistente tem janela curta (mesma pergunta com os mesmos dados, em seguida).
+CACHE_TTL_MIN = {"docs": 10080, "review": 10080, "plan": 1440, "ingest": 10080, "report": 1440, "diagnosis": 1440, "verdict": 1440,
+                 "assistant": 10}
+
+
 async def complete(task: str, system: str, prompt: str, *, project_id: int | None = None,
-                   confidential: bool = False, ground_facts: str | None = None) -> AIResult | None:
+                   confidential: bool = False, ground_facts: str | None = None, saved_tokens: int = 0) -> AIResult | None:
     """Chama o provedor configurado para a tarefa (com reserva). Devolve None quando a rota é o heurístico
     ou quando nenhum provedor respondeu — o chamador então usa a lógica determinística."""
     from testpilot.services.admin import secret_value
@@ -112,6 +118,18 @@ async def complete(task: str, system: str, prompt: str, *, project_id: int | Non
         if not route:
             return None
         h = guard.prompt_hash(task, system, prompt)
+        # cache exato (sem perda): a resposta só é reaproveitada se tarefa, instrução, fatos e modelo forem idênticos
+        ttl = (gcfg.get("cache_ttl_min") or CACHE_TTL_MIN).get(task, 0) if gcfg.get("cache", True) else 0
+        ckey = f"{h}:{route['code']}:{route['model']}"
+        if ttl:
+            hit = await conn.fetchrow("UPDATE ai.cache SET hits=hits+1, last_hit_at=now() WHERE key=$1 AND created_at > now() - make_interval(mins => $2)"
+                                      " RETURNING text, provider, tokens", ckey, int(ttl))
+            if hit:
+                await conn.execute("INSERT INTO ai.calls (provider, model, task, project_id, ok, prompt_hash, saved_tokens) VALUES ('cache', $1, $2, $3, true, $4, $5)",
+                                   route["model"], task, project_id, h, hit["tokens"])
+                res = AIResult(text=hit["text"], provider=hit["provider"], model=route["model"])
+                res.grounding = guard.grounding(res.text, ground_facts) if ground_facts else None
+                return res
         if route["code"] != "heuristico" or route["fcode"]:
             used = await conn.fetchval("SELECT coalesce(sum(tokens_in + tokens_out), 0) FROM ai.calls WHERE created_at > date_trunc('day', now())")
             blocked = guard.check_before(gcfg, task, h, int(used or 0))
@@ -143,9 +161,13 @@ async def complete(task: str, system: str, prompt: str, *, project_id: int | Non
                     res.text = guard.annotate(res.text, g)
                 res.grounding = g
                 await conn.execute("INSERT INTO ai.calls (provider, model, task, project_id, tokens_in, tokens_out, latency_ms, ok, masked,"
-                                   " cost_cents, grounding, prompt_hash) VALUES ($1,$2,$3,$4,$5,$6,$7,true,$8,$9,$10,$11)", code, model, task,
+                                   " cost_cents, grounding, prompt_hash, saved_tokens) VALUES ($1,$2,$3,$4,$5,$6,$7,true,$8,$9,$10,$11,$12)", code, model, task,
                                    project_id, res.tokens_in, res.tokens_out, res.latency_ms, masked,
-                                   guard.cost_cents(gcfg, model, res.tokens_in, res.tokens_out), g, h)
+                                   guard.cost_cents(gcfg, model, res.tokens_in, res.tokens_out), g, h, saved_tokens)
+                if ttl and code == route["code"] and not (g and g.get("unknown")):
+                    await conn.execute("INSERT INTO ai.cache (key, task, provider, model, text, tokens) VALUES ($1,$2,$3,$4,$5,$6) "
+                                       "ON CONFLICT (key) DO UPDATE SET text=EXCLUDED.text, tokens=EXCLUDED.tokens, created_at=now(), hits=0",
+                                       ckey, task, code, model, res.text, res.tokens_in + res.tokens_out)
                 return res
             except Exception as e:  # noqa: BLE001
                 guard.record_result(code, False, gcfg)

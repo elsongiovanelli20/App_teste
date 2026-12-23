@@ -23,20 +23,55 @@ async def ai_verdict(case_run_id: int) -> dict:
     result = {"status": cr["status"], "error": cr["error"], "autocorrected": cr["autocorrected"], "steps": steps,
               "quality": cr["quality"] or {}}
     v = None
-    ai = await complete("verdict", VERDICT_SYSTEM, json.dumps({"case": case, "result": result, "rules": rules}, default=str,
-                                                               ensure_ascii=False), project_id=cr["project_id"])
+    from testpilot.services import replay
+    async with connection() as conn:
+        pol = await replay.policy(conn)
+        rp = await replay.check(conn, case_run_id)
+        await conn.execute("UPDATE run.case_runs SET quality = coalesce(quality, '{}'::jsonb) || jsonb_build_object('replay', $2::jsonb) WHERE id=$1",
+                           case_run_id, {k: rp[k] for k in ("score", "level", "signals", "reference") if k in rp})
+    result["silent_error_check"] = rp
+    base = heuristic.judge(case, result, rules)
+    use_ai, mode = True, "deep" if cr["status"] != "passed" else "full"
+    if pol["enabled"] and cr["status"] == "passed":
+        if rp["level"] != "suspect" and pol["on_pass"] != "always" and base["decision"] == "acceptable":
+            use_ai, mode = False, "deterministic"
+        elif rp["level"] == "suspect" and pol["on_pass"] == "never":
+            use_ai, mode = False, "deterministic"
+        elif rp["level"] == "suspect":
+            mode = "signals"
+    ai = None
+    if use_ai:
+        payload = {"case": case, "result": result, "rules": rules} if mode != "signals" else {
+            "case": {k: case.get(k) for k in ("code", "title", "expected")}, "status": "passed",
+            "pergunta": "O script passou, mas a verificação encontrou sinais de erro silencioso. O resultado é confiável?",
+            "sinais": rp["signals"], "passos": [{"ord": s["ord"], "name": s["name"]} for s in steps]}
+        from testpilot.ai.compact import pack
+        ptxt, saved = pack(payload)
+        ai = await complete("verdict", VERDICT_SYSTEM, ptxt, project_id=cr["project_id"], saved_tokens=saved)
     if ai:
         try:
             v = extract_json(ai.text)
             assert v["decision"] in ("acceptable", "not_acceptable", "uncertain")
         except Exception:  # noqa: BLE001
             v = None
-    base = heuristic.judge(case, result, rules)
     if v:
         v = cross_check(v, base, result)
+    if not v and mode == "deterministic":
+        n = len(rp["signals"])
+        ref = (rp.get("reference") or {}).get("execution")
+        v = {"decision": "acceptable" if rp["level"] != "suspect" else "uncertain", "confidence": 0.9 if rp["level"] == "clean" else 0.75,
+             "rationale": f"[sem IA] Script determinístico passou e a verificação de erro silencioso "
+                          + (f"contra a referência {ref} " if ref else "") + ("não achou nada." if not n else
+                             f"achou {n} sinal(is) leve(s): " + "; ".join(x["message"] for x in rp["signals"][:3]) + ".")}
+    elif not v and mode == "signals":
+        v = {"decision": "uncertain", "confidence": 0.5, "rationale": "Script passou, mas há sinais de erro silencioso e a IA não está disponível: "
+             + "; ".join(x["message"] for x in rp["signals"][:4]) + ". Confira o vídeo e as telas dos passos indicados."}
     v = v or base
+    v["analysis_mode"] = mode
     evidence = [{"step": s["ord"], "status": s["status"]} for s in steps if s["status"] == "failed"][:5]
     async with connection() as conn:
+        await conn.execute("UPDATE run.case_runs SET quality = jsonb_set(coalesce(quality, '{}'::jsonb), '{replay,mode}', to_jsonb($2::text), true) WHERE id=$1",
+                           case_run_id, mode)
         vid = await conn.fetchval(
             """INSERT INTO run.verdicts (execution_id, case_run_id, case_code, author, decision, confidence, rationale, evidence_refs)
                VALUES ($1,$2,$3,'ai',$4,$5,$6,$7) RETURNING id""", cr["execution_id"], case_run_id, cr["case_code"],

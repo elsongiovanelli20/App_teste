@@ -65,3 +65,19 @@ INSERT INTO core.settings (key, value) VALUES ('ai_guard', '{"max_calls_per_minu
 ALTER TABLE run.jobs DROP CONSTRAINT IF EXISTS jobs_kind_check;
 ALTER TABLE run.jobs ADD CONSTRAINT jobs_kind_check CHECK (kind IN ('case_run','agent_session','ingest_source','map_app','analyze_repo',
   'generate_plan','generate_code','verdict','report','bpm_sync','maintenance','notify','generate_docs','code_review','uat_seed'));
+
+-- ===== Economia de tokens sem perda =====
+-- cache exato: mesma tarefa + instrução + fatos + modelo → mesma resposta (não há cache "semântico": pergunta parecida não é igual)
+CREATE TABLE IF NOT EXISTS ai.cache (
+  key         text PRIMARY KEY,
+  task        text NOT NULL,
+  provider    text NOT NULL,
+  model       text,
+  text        text NOT NULL,
+  tokens      int NOT NULL DEFAULT 0,
+  hits        int NOT NULL DEFAULT 0,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  last_hit_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS ai_cache_created ON ai.cache (created_at);
+ALTER TABLE ai.calls ADD COLUMN IF NOT EXISTS saved_tokens int NOT NULL DEFAULT 0;   -- economizado (cache, compactação)

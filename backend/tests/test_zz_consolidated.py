@@ -42,3 +42,35 @@ async def test_round_zip_and_uat_gate(db):
         assert any("/casos/" in n and n.endswith("documento-de-evidencia.html") for n in names)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_temp_credential_is_never_persisted(db, monkeypatch):
+    from testpilot.core import ephemeral
+    from testpilot.core.capability import Ctx
+    from testpilot.db.pool import connection
+    from testpilot.security.auth import SYSTEM
+    from testpilot.services import executions
+    from testpilot.licensing.manager import license_manager
+    monkeypatch.setattr(license_manager, "ensure_module", lambda name: None)
+    async with connection() as conn:
+        pid = await conn.fetchval("SELECT id FROM core.projects ORDER BY id LIMIT 1")
+        plan = await conn.fetchval("INSERT INTO plan.plans (project_id, name) VALUES ($1,'Plano credencial temporária') RETURNING id", pid)
+        vid = await conn.fetchval("INSERT INTO plan.versions (plan_id, major, status, generated_by) VALUES ($1,1,'approved','user') RETURNING id", plan)
+        sid = await conn.fetchval("INSERT INTO plan.suites (version_id, code, name, ord) VALUES ($1,'S1','Login',1) RETURNING id", vid)
+        cid = await conn.fetchval("INSERT INTO plan.cases (version_id, suite_id, code, title, exec_mode, ord) VALUES ($1,$2,'CT-TMP','Login perfil B','agent',1) RETURNING id", vid, sid)
+        await conn.execute("INSERT INTO plan.steps (case_id, ord, action) VALUES ($1,1,'Entrar com {{usuario}} e {{senha}}')", cid)
+        await conn.execute("UPDATE plan.plans SET current_version_id=$2 WHERE id=$1", plan, vid)
+    with pytest.raises(Exception):
+        await executions.executions_start(Ctx(principal=SYSTEM), plan_id=plan, temp_user="so.usuario")
+    r = await executions.executions_start(Ctx(principal=SYSTEM), plan_id=plan, mode="agent", temp_user="perfil.b", temp_password="Temp#123")
+    eid = r["execution_id"]
+    async with connection() as conn:
+        dump = await conn.fetchval("SELECT string_agg(payload::text, ' ') FROM run.jobs WHERE execution_id=$1", eid)
+        audit = await conn.fetchval("SELECT coalesce(string_agg(details::text, ' '), '') FROM audit.events WHERE target_id=$1", r["code"])
+        secrets = await conn.fetchval("SELECT count(*) FROM sec.secrets WHERE ref LIKE '%temp%'")
+    assert "Temp#123" not in dump and '"ephemeral_credential": true' in dump and '"credential_secret_id": null' in dump
+    assert "Temp#123" not in audit and "perfil.b" not in audit and secrets == 0
+    assert ephemeral.get(eid)["senha"] == "Temp#123"
+    await executions.executions_abort(Ctx(principal=SYSTEM), execution_id=eid)
+    assert ephemeral.get(eid) is None
