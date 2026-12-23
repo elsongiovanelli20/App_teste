@@ -62,6 +62,17 @@ def render_case(case: dict, plan_name: str, label: str) -> str:
                 "check": lambda: f"tp.check({_py(a[0])})",
                 "uncheck": lambda: f"tp.check({_py(a[0])}, False)",
                 "wait": lambda: f"tp.wait({a[0].replace(',', '.')})",
+                "upload": lambda: f"tp.upload({_py(a[1])}, {_py(a[0])})",
+                "expect_enabled": lambda: f"tp.expect_enabled({_py(a[0])})",
+                "expect_disabled": lambda: f"tp.expect_enabled({_py(a[0])}, False)",
+                "expect_visible": lambda: f"tp.expect_visible({_py(a[0])})",
+                "expect_hidden": lambda: f"tp.expect_visible({_py(a[0])}, False)",
+                "dialog": lambda: f"tp.expect_dialog(accept={a[0].lower().startswith('confirm')}, contains={_py(a[1])})",
+                "press": lambda: f"tp.press({_py(a[0])})",
+                "probe_xss": lambda: f"tp.probe_xss({_py(a[0])})",
+                "expect_no_xss": lambda: "tp.expect_no_xss()",
+                "probe_auth": lambda: f"tp.probe_auth({_py(a[0])})",
+                "probe_upload": lambda: f"tp.probe_upload({_py(a[1])}, {_py(a[0])})",
             }[p["kind"]]()
         lines.append(f"    with tp.step({n}, {label_txt}):")
         lines.append(f"        {call}")

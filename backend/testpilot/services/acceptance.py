@@ -31,7 +31,10 @@ async def ai_verdict(case_run_id: int) -> dict:
             assert v["decision"] in ("acceptable", "not_acceptable", "uncertain")
         except Exception:  # noqa: BLE001
             v = None
-    v = v or heuristic.judge(case, result, rules)
+    base = heuristic.judge(case, result, rules)
+    if v:
+        v = cross_check(v, base, result)
+    v = v or base
     evidence = [{"step": s["ord"], "status": s["status"]} for s in steps if s["status"] == "failed"][:5]
     async with connection() as conn:
         vid = await conn.fetchval(
@@ -39,6 +42,27 @@ async def ai_verdict(case_run_id: int) -> dict:
                VALUES ($1,$2,$3,'ai',$4,$5,$6,$7) RETURNING id""", cr["execution_id"], case_run_id, cr["case_code"],
             v["decision"], v.get("confidence"), v["rationale"], evidence)
     return {"verdict_id": vid, **v}
+
+
+def cross_check(ai: dict, base: dict, result: dict) -> dict:
+    """Anti-alucinação do parecer: a IA não aprova caso que falhou nem contradiz fatos objetivos (erro de JS, API 5xx,
+    achado de segurança alto). Contradição vira "incerto" para revisão humana, com o motivo registrado."""
+    contra = None
+    if ai["decision"] == "acceptable" and result.get("status") not in ("passed",):
+        contra = f"a IA aprovou, mas o caso terminou como {result.get('status')}"
+    elif ai["decision"] == "acceptable" and base["decision"] != "acceptable":
+        contra = "a IA aprovou, mas a verificação objetiva encontrou sinais de problema"
+    elif ai["decision"] == "not_acceptable" and result.get("status") == "passed" and base["decision"] == "acceptable" \
+            and not str(ai.get("rationale") or "").strip():
+        contra = "a IA reprovou sem justificar um caso que passou em todas as verificações"
+    if not contra:
+        conf = ai.get("confidence")
+        if isinstance(conf, (int, float)) and base["decision"] == ai["decision"]:
+            ai["confidence"] = round(min(0.99, max(conf, base.get("confidence") or 0)), 2)
+        return ai
+    return {"decision": "uncertain", "confidence": 0.5,
+            "rationale": f"Revisão humana necessária: {contra}. Parecer da IA: {ai.get('rationale') or '—'} | Verificação objetiva: {base['rationale']}",
+            "contradiction": contra}
 
 
 @capability("verdicts.list", permission="executions.read")

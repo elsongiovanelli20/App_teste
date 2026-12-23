@@ -125,6 +125,7 @@ async def start_execution(ctx: Ctx, *, plan_id: int, version_id: int | None = No
                                          "app_kind": "desktop" if app_type in ("desktop", "sap_gui") else "web",
                                          "executable": env["executable"] if env else None,
                                          "input_mode": input_mode,
+                                         "security_active": bool(env and env["security_active"] and not str(env["kind"]).startswith("prod")),
                                          "bypass_secret_id": bypass_secret})
     await record(ctx, action="executions.started", target_kind="execution", target_id=code, project_id=p["project_id"],
                  details={"trigger": trigger, "cases": len(cases), "mode": mode})

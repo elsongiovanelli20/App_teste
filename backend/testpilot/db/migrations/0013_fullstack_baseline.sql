@@ -78,7 +78,7 @@ CREATE INDEX IF NOT EXISTS code_reviews_project ON qa.code_reviews (project_id, 
 -- evidências novas: inventário da API observada e achados de segurança passiva
 ALTER TABLE run.evidences DROP CONSTRAINT IF EXISTS evidences_kind_check;
 ALTER TABLE run.evidences ADD CONSTRAINT evidences_kind_check CHECK (kind IN (
-  'screenshot','video','har','log','diff','report','trace','dom','json','other','a11y','perf','network','console','api','security'));
+  'screenshot','video','har','log','diff','report','trace','dom','json','other','a11y','perf','network','console','api','security','ux'));
 
 -- Modo de entrada: fast (preenchimento direto, como integração) ou human (mouse e teclado como uma pessoa).
 -- "ambos" cria duas execuções pareadas; a comparação mostra o que só quebra quando um usuário real digita.
@@ -89,3 +89,7 @@ ALTER TABLE run.executions ADD COLUMN IF NOT EXISTS pair_id bigint REFERENCES ru
 ALTER TABLE run.jobs DROP CONSTRAINT IF EXISTS jobs_kind_check;
 ALTER TABLE run.jobs ADD CONSTRAINT jobs_kind_check CHECK (kind IN ('case_run','agent_session','ingest_source','map_app','analyze_repo',
   'generate_plan','generate_code','verdict','report','bpm_sync','maintenance','notify','generate_docs','code_review'));
+
+-- Sondagens de segurança ativas (XSS com marcador inofensivo, acesso sem login, upload proibido): só em ambiente
+-- de teste e só quando alguém liga explicitamente. Nunca em produção.
+ALTER TABLE core.environments ADD COLUMN IF NOT EXISTS security_active boolean NOT NULL DEFAULT false;

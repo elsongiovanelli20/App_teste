@@ -22,6 +22,7 @@ class AIResult:
     tokens_in: int = 0
     tokens_out: int = 0
     latency_ms: int = 0
+    grounding: dict | None = None
 
 
 PII_PATTERNS = [
@@ -93,13 +94,15 @@ async def _call(vendor: str, base_url: str, api_key: str | None, model: str, sys
 
 
 async def complete(task: str, system: str, prompt: str, *, project_id: int | None = None,
-                   confidential: bool = False) -> AIResult | None:
+                   confidential: bool = False, ground_facts: str | None = None) -> AIResult | None:
     """Chama o provedor configurado para a tarefa (com reserva). Devolve None quando a rota é o heurístico
     ou quando nenhum provedor respondeu — o chamador então usa a lógica determinística."""
     from testpilot.services.admin import secret_value
 
+    from testpilot.ai import guard
     async with connection() as conn:
         policy = await conn.fetchval("SELECT value FROM core.settings WHERE key='ai_policy'") or {}
+        gcfg = await conn.fetchval("SELECT value FROM core.settings WHERE key='ai_guard'") or {}
         route = await conn.fetchrow(
             """SELECT p.code, p.vendor, p.base_url, p.secret_id, p.is_cloud, p.enabled, r.model,
                       fp.code fcode, fp.vendor fvendor, fp.base_url fbase, fp.secret_id fsecret, fp.is_cloud fcloud,
@@ -108,6 +111,14 @@ async def complete(task: str, system: str, prompt: str, *, project_id: int | Non
                LEFT JOIN ai.providers fp ON fp.id=r.fallback_provider WHERE r.task=$1""", task)
         if not route:
             return None
+        h = guard.prompt_hash(task, system, prompt)
+        if route["code"] != "heuristico" or route["fcode"]:
+            used = await conn.fetchval("SELECT coalesce(sum(tokens_in + tokens_out), 0) FROM ai.calls WHERE created_at > date_trunc('day', now())")
+            blocked = guard.check_before(gcfg, task, h, int(used or 0))
+            if blocked:
+                await conn.execute("INSERT INTO ai.calls (provider, model, task, project_id, ok, error, blocked, prompt_hash)"
+                                   " VALUES ('guardrail', NULL, $1, $2, false, $3, $3, $4)", task, project_id, blocked, h)
+                return None
         candidates = [(route["code"], route["vendor"], route["base_url"], route["secret_id"], route["is_cloud"],
                        route["enabled"], route["model"])]
         if route["fcode"]:
@@ -115,6 +126,8 @@ async def complete(task: str, system: str, prompt: str, *, project_id: int | Non
                                route["fenabled"], route["fallback_model"]))
         for code, vendor, base, secret_id, is_cloud, enabled, model in candidates:
             if vendor == "heuristic" or not enabled or not base or not model:
+                continue
+            if guard.provider_paused(code):
                 continue
             if is_cloud and (not policy.get("allow_cloud") or (confidential and policy.get("confidential_local_only", True))):
                 continue
@@ -124,13 +137,20 @@ async def complete(task: str, system: str, prompt: str, *, project_id: int | Non
             try:
                 res = await _call(vendor, base, key, model, system, p)
                 res.provider = code
-                await conn.execute("INSERT INTO ai.calls (provider, model, task, project_id, tokens_in, tokens_out, latency_ms, ok, masked)"
-                                   " VALUES ($1,$2,$3,$4,$5,$6,$7,true,$8)", code, model, task, project_id,
-                                   res.tokens_in, res.tokens_out, res.latency_ms, masked)
+                guard.record_result(code, True, gcfg)
+                g = guard.grounding(res.text, ground_facts) if ground_facts else None
+                if g and g["unknown"]:
+                    res.text = guard.annotate(res.text, g)
+                res.grounding = g
+                await conn.execute("INSERT INTO ai.calls (provider, model, task, project_id, tokens_in, tokens_out, latency_ms, ok, masked,"
+                                   " cost_cents, grounding, prompt_hash) VALUES ($1,$2,$3,$4,$5,$6,$7,true,$8,$9,$10,$11)", code, model, task,
+                                   project_id, res.tokens_in, res.tokens_out, res.latency_ms, masked,
+                                   guard.cost_cents(gcfg, model, res.tokens_in, res.tokens_out), g, h)
                 return res
             except Exception as e:  # noqa: BLE001
-                await conn.execute("INSERT INTO ai.calls (provider, model, task, project_id, ok, error, masked)"
-                                   " VALUES ($1,$2,$3,$4,false,$5,$6)", code, model, task, project_id, str(e)[:500], masked)
+                guard.record_result(code, False, gcfg)
+                await conn.execute("INSERT INTO ai.calls (provider, model, task, project_id, ok, error, masked, prompt_hash)"
+                                   " VALUES ($1,$2,$3,$4,false,$5,$6,$7)", code, model, task, project_id, str(e)[:500], masked, h)
     return None
 
 

@@ -26,7 +26,7 @@ IMG_KINDS = {"screenshot", "diff"}
 KIND_LABEL = {"screenshot": "Tela", "video": "Vídeo", "trace": "Trace (passo a passo com DOM e rede)", "log": "Log", "har": "HAR",
               "dom": "HTML da tela", "json": "Dados", "a11y": "Acessibilidade", "perf": "Desempenho", "network": "Rede",
               "console": "Console", "diff": "Diff visual", "report": "Relatório", "other": "Arquivo",
-              "api": "API observada (backend)", "security": "Segurança"}
+              "api": "API observada (backend)", "security": "Segurança", "ux": "Usabilidade (UI/UX)"}
 
 
 # ---------- links assinados ----------

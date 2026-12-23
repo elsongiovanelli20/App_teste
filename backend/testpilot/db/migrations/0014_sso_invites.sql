@@ -50,3 +50,13 @@ INSERT INTO ai.task_routes (task, provider_id, model, fallback_provider, fallbac
 SELECT t, r.provider_id, r.model, r.fallback_provider, r.fallback_model
 FROM unnest(ARRAY['docs','review','assistant','report']) t CROSS JOIN ai.task_routes r WHERE r.task = 'diagnosis'
 ON CONFLICT (task) DO NOTHING;
+
+-- ===== Guardrails de IA =====
+-- bloqueios (limite, loop, disjuntor) e verificação de fundamentação de cada resposta
+ALTER TABLE ai.calls ADD COLUMN IF NOT EXISTS blocked text;               -- motivo quando o guardrail impediu a chamada
+ALTER TABLE ai.calls ADD COLUMN IF NOT EXISTS grounding jsonb;            -- {"checked": n, "unknown": [...]} quando verificado
+ALTER TABLE ai.calls ADD COLUMN IF NOT EXISTS prompt_hash text;
+INSERT INTO core.settings (key, value) VALUES ('ai_guard', '{"max_calls_per_minute": 40, "max_tokens_per_day": 3000000,
+  "max_same_prompt": 3, "same_prompt_window_min": 10, "breaker_failures": 5, "breaker_pause_min": 5,
+  "prices_per_mtok_usd": {"gpt-4o-mini": [0.15, 0.6], "gpt-4o": [2.5, 10], "gpt-4.1-mini": [0.4, 1.6], "gpt-5-mini": [0.25, 2],
+                          "claude-haiku": [1, 5], "claude-sonnet": [3, 15]}}') ON CONFLICT (key) DO NOTHING;

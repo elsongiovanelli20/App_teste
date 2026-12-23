@@ -62,10 +62,11 @@ async def build_snapshot(conn, project_id: int, execution_id: int | None) -> dic
                                                 "message": (c["msg"] or "")[:300] or None}
             snap["quality"][c["case_code"]] = c["quality"] or {}
         evs = await conn.fetch("""SELECT ev.kind, ev.path FROM run.evidences ev JOIN run.case_runs cr ON cr.id=ev.case_run_id
-                                  WHERE cr.execution_id=$1 AND (ev.kind IN ('api','security','a11y') OR ev.path LIKE '%telas.json')""",
+                                  WHERE cr.execution_id=$1 AND (ev.kind IN ('api','security','a11y','ux') OR ev.path LIKE '%telas.json')""",
                                execution_id)
         sec: dict[str, dict] = {}
         a11y: dict[str, dict] = {}
+        layout: dict[str, dict] = {}
         for ev in evs:
             data = _read(ev["path"])
             if data is None:
@@ -96,6 +97,14 @@ async def build_snapshot(conn, project_id: int, execution_id: int | None) -> dic
                     for v in vs:
                         a11y[f"{v['id']}|{page}"] = {"id": v["id"], "impact": v.get("impact"), "help": v.get("help"), "page": page,
                                                       "nodes": v.get("nodes")}
+            elif ev["kind"] == "ux":
+                from testpilot.services.insights import LAYOUT_CODES
+                for screen, u in (data or {}).items():
+                    for x in u.get("findings") or []:
+                        if x["code"] in LAYOUT_CODES:
+                            layout[f"{x['code']}|{screen}"] = {"code": x["code"], "title": x["title"], "severity": x["severity"],
+                                                               "screen": screen, "examples": (x.get("examples") or [])[:3]}
+        snap["layout"] = layout
         snap["security"] = sec
         snap["a11y"] = a11y
     repo = await conn.fetchrow("SELECT id, last_commit, stack FROM kb.git_repos WHERE project_id=$1 ORDER BY id LIMIT 1", project_id)
@@ -364,6 +373,15 @@ def compare(old: dict, new: dict) -> list[dict]:
         if k not in (old.get("a11y") or {}) and v.get("impact") in ("critical", "serious"):
             out.append(_f("a11y", "medium", "a11y_new", f"Acessibilidade: {v.get('help') or v['id']}", f"{v.get('page')} · {v.get('nodes')} elemento(s)",
                           True, v.get("page") or ""))
+    if old.get("layout") is not None:
+        for k, v in (new.get("layout") or {}).items():
+            if k not in old["layout"] and v["severity"] in ("critical", "high", "medium"):
+                out.append(_f("frontend", "high" if v["severity"] in ("critical", "high") else "medium", "layout_broken",
+                              f"Tela quebrou: {v['title']} — {v['screen'].split(' · ')[-1]}", ", ".join(v.get("examples") or []),
+                              True, v["screen"]))
+        for k, v in old["layout"].items():
+            if k not in (new.get("layout") or {}):
+                out.append(_f("frontend", "info", "layout_fixed", f"Layout corrigido: {v['title']} — {v['screen'].split(' · ')[-1]}", ""))
     # --- desempenho do caso ---
     for code, q in (new.get("quality") or {}).items():
         oq = (old.get("quality") or {}).get(code) or {}
@@ -423,7 +441,8 @@ async def compare_baselines(project_id: int, from_id: int | None = None, to_id: 
                              "Explique o que mudou entre as versões, as regressões (o que funcionava e quebrou) e o risco de negócio, "
                              "e termine com ações recomendadas numeradas. Não invente nada além dos achados. Máximo 250 palavras.",
                              json.dumps({"de": a["label"], "para": b["label"], "resumo": summary, "achados": regs}, ensure_ascii=False),
-                             project_id=project_id)
+                             project_id=project_id,
+                             ground_facts=json.dumps({"achados": findings, "a": a["label"], "b": b["label"]}, ensure_ascii=False))
         if res and res.text.strip():
             narrative, provider = res.text.strip(), res.provider
     async with transaction() as conn:
@@ -519,6 +538,23 @@ async def changes_get(ctx: Ctx, report_id: int) -> dict:
         raise NotFound("change_report_not_found", "Relatório de mudanças não encontrado")
     ctx.require_project(r["project_id"])
     return r
+
+
+@capability("environments.set_security", permission="projects.write", mutates=True)
+async def environments_set_security(ctx: Ctx, environment_id: int, active: bool) -> dict:
+    """Liga as sondagens de segurança ativas (XSS com marcador inofensivo, acesso sem login, upload proibido) neste
+    ambiente. Recusado em produção. Fica registrado na auditoria."""
+    async with transaction() as conn:
+        env = await conn.fetchrow("SELECT id, project_id, kind, name FROM core.environments WHERE id=$1", environment_id)
+        if not env:
+            raise NotFound("environment_not_found", "Ambiente não encontrado")
+        ctx.require_project(env["project_id"])
+        if active and str(env["kind"]).startswith("prod"):
+            raise AppError("prod_forbidden", "Sondagem ativa não é permitida em ambiente de produção")
+        await conn.execute("UPDATE core.environments SET security_active=$2 WHERE id=$1", environment_id, active)
+    await record(ctx, action="environment.security_active", target_kind="environment", target_id=environment_id,
+                 project_id=env["project_id"], details={"active": active, "environment": env["name"]})
+    return {"ok": True, "active": active}
 
 
 @capability("environments.set_database", permission="projects.write", mutates=True)

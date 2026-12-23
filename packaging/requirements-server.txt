@@ -24,3 +24,4 @@ openpyxl
 psutil
 pillow
 truststore
+pyflakes>=3.2

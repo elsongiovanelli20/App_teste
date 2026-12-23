@@ -129,6 +129,13 @@ class TP:
         # a gravação do teste é evidência padrão (desligue com evidence.video=false)
         self.video = os.environ.get("TP_VIDEO", "1") != "0"
         # fast: preenchimento direto (como uma integração/automação) · human: mouse e teclado como uma pessoa
+        # tela (TP_VIEWPORT=390x844 simula celular), fuso, relógio e aleatoriedade (TP_CLOCK, TP_RANDOM_SEED) controlados:
+        # testes repetíveis em apps que usam data atual ou Math.random
+        vp = (os.environ.get("TP_VIEWPORT") or "1366x768").lower().split("x")
+        self.viewport = {"width": int(vp[0]), "height": int(vp[1])} if len(vp) == 2 and all(x.isdigit() for x in vp) else {"width": 1366, "height": 768}
+        self.timezone = os.environ.get("TP_TIMEZONE") or "America/Sao_Paulo"
+        self.dialogs: list[dict] = []
+        self._dialog_policy: tuple[bool, str | None] | None = None
         self.input_mode = "human" if os.environ.get("TP_INPUT_MODE", "fast").lower() in ("human", "usuario", "real") else "fast"
 
     def _val(self, value: str) -> str:
@@ -208,7 +215,7 @@ class TP:
             kw["executable_path"] = exe
         elif channel:
             kw["channel"] = channel
-        video = {"record_video_dir": str(self.evidence_dir / "video"), "record_video_size": {"width": 1366, "height": 768}} if self.video else {}
+        video = {"record_video_dir": str(self.evidence_dir / "video"), "record_video_size": dict(self.viewport)} if self.video else {}
         if mode == "attach":
             self._browser = self._pw.chromium.connect_over_cdp(os.environ.get("TP_CDP_URL", "http://127.0.0.1:9222"))
             ctx = self._browser.contexts[0] if self._browser.contexts else self._browser.new_context()
@@ -220,7 +227,9 @@ class TP:
             self._persistent = ctx
         else:
             self._browser = self._pw.chromium.launch(**kw)
-            ctx = self._browser.new_context(viewport={"width": 1366, "height": 768}, locale="pt-BR", **video)
+            ctx = self._browser.new_context(viewport=self.viewport, locale="pt-BR", timezone_id=self.timezone,
+                                            is_mobile=self.viewport["width"] < 600, has_touch=self.viewport["width"] < 600, **video)
+        self._install_controls(ctx)
         if self.video:
             try:   # cursor, clique e teclas visíveis no vídeo (somem nos prints; senhas aparecem como •)
                 ctx.add_init_script(OVERLAY_JS.replace("__MODE__", "usuário real" if self.input_mode == "human" else "rápido"))
@@ -231,6 +240,7 @@ class TP:
             ctx.set_extra_http_headers(extra)
         self.page = ctx.new_page()
         self.page.set_default_timeout(self.timeout_ms)
+        self.page.on("dialog", self._on_dialog)
         self._ctx = ctx
         self.rec.attach(ctx, self.page)
         return self.page
@@ -437,6 +447,179 @@ class TP:
                 x, y = sum(xs) / 4, sum(ys) / 4
                 return (x, max(ys) + 18) if below else (x, y)
         return None
+
+    # ---------- controles do ambiente do navegador ----------
+    def _install_controls(self, ctx) -> None:
+        clock = os.environ.get("TP_CLOCK")
+        if clock:
+            try:
+                from datetime import datetime as _dt
+                ctx.clock.set_fixed_time(_dt.fromisoformat(clock)) if os.environ.get("TP_CLOCK_FIXED") == "1" else ctx.clock.install(time=_dt.fromisoformat(clock))
+            except Exception as e:  # noqa: BLE001
+                self.emit(type="log", level=30, message=f"relógio controlado indisponível: {e}")
+        seed = os.environ.get("TP_RANDOM_SEED")
+        if seed:
+            ctx.add_init_script("(() => { let s = %d >>> 0; Math.random = () => { s = (s + 0x6D2B79F5) >>> 0; let t = s;"
+                                " t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61);"
+                                " return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; })();" % (int(seed) if seed.isdigit() else 42))
+
+    def _on_dialog(self, d) -> None:
+        """alert/confirm/prompt: registra o texto (evidência) e responde conforme o passo pediu (padrão: aceitar)."""
+        self.dialogs.append({"type": d.type, "message": self.rec.scrub(d.message)[:500]})
+        self.rec.note(f"Diálogo {d.type}: {self.rec.scrub(d.message)[:200]}")
+        accept = self._dialog_policy[0] if self._dialog_policy else True
+        try:
+            d.accept() if accept else d.dismiss()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def expect_dialog(self, accept: bool = True, contains: str | None = None) -> None:
+        """Confirma/cancela o próximo diálogo (ou o que acabou de abrir) e verifica o texto."""
+        self._dialog_policy = (accept, contains)
+        deadline = time.time() + self.timeout_ms / 1000
+        n0 = len(self.dialogs)
+        while time.time() < deadline and not self.dialogs:
+            self.page.wait_for_timeout(100)
+        last = self.dialogs[-1] if self.dialogs else None
+        if not last:
+            raise StepFailed("Nenhum diálogo (alert/confirm) apareceu")
+        if contains and contains.lower() not in last["message"].lower():
+            raise StepFailed(f'Diálogo diz "{last["message"][:200]}", esperado conter "{contains}"')
+        _ = n0
+
+    def upload(self, label: str, path: str) -> None:
+        """Envia arquivo da massa de teste (pasta 'massa' do código gerado ou caminho absoluto) no campo de arquivo."""
+        p = Path(path)
+        if not p.is_absolute():
+            for base in (Path.cwd() / "massa", Path.cwd(), self.evidence_dir.parent):
+                if (base / path).exists():
+                    p = base / path
+                    break
+        if not p.exists():
+            raise StepFailed(f'Arquivo de massa "{path}" não encontrado (coloque em massa/ do projeto)')
+        pg = self._ensure_page()
+        for loc in (pg.get_by_label(label, exact=False), pg.locator(f'input[type=file][name="{label}"]'), pg.locator("input[type=file]")):
+            try:
+                if loc.count() > 0:
+                    if self.input_mode == "human":
+                        with pg.expect_file_chooser(timeout=self.timeout_ms) as fc:
+                            trigger = pg.get_by_text(label, exact=False).first
+                            self._human_click(trigger if trigger.count() else loc.first, label)
+                        fc.value.set_files(str(p))
+                    else:
+                        loc.first.set_input_files(str(p))
+                    self._locator_used = "aria"
+                    return
+            except StepFailed:
+                raise
+            except Exception:  # noqa: BLE001
+                continue
+        raise StepFailed(f'Campo de arquivo "{label}" não encontrado')
+
+    def _any(self, label: str):
+        pg = self._ensure_page()
+        for strategy, loc in (("aria", pg.get_by_label(label, exact=True)), ("aria", pg.get_by_role("button", name=label)),
+                              ("aria", pg.get_by_role("link", name=label)), ("testid", pg.get_by_test_id(_slug(label))),
+                              ("text", pg.get_by_text(label, exact=True)), ("text", pg.get_by_text(label))):
+            try:
+                if loc.count() > 0:
+                    self._locator_used = strategy
+                    return loc.first
+            except Exception:  # noqa: BLE001
+                continue
+        return None
+
+    def expect_enabled(self, label: str, enabled: bool = True) -> None:
+        el = self._any(label)
+        if el is None:
+            raise StepFailed(f'"{label}" não encontrado')
+        self.rec.mark_element(el)
+        now = el.is_enabled()
+        if now != enabled:
+            raise StepFailed(f'"{label}" está {"habilitado" if now else "desabilitado"}; esperado {"habilitado" if enabled else "desabilitado"}')
+
+    def expect_visible(self, label: str, visible: bool = True) -> None:
+        pg = self._ensure_page()
+        deadline = time.time() + (self.timeout_ms / 1000 if visible else 2)
+        while True:
+            el = self._any(label)
+            now = bool(el is not None and el.is_visible())
+            if now == visible:
+                if el is not None:
+                    self.rec.mark_element(el)
+                return
+            if time.time() > deadline:
+                raise StepFailed(f'"{label}" {"não está visível" if visible else "continua visível"}')
+            pg.wait_for_timeout(150)
+
+    # ---------- sondagens de segurança ativas (só com TP_SECURITY_ACTIVE=1, nunca em produção) ----------
+    def _active_allowed(self) -> None:
+        if os.environ.get("TP_SECURITY_ACTIVE") != "1":
+            raise AgentRequired("Sondagem de segurança ativa desligada neste ambiente (Projeto > Ambientes > Segurança ativa)")
+
+    XSS_PAYLOAD = '<img src=x onerror="window.__tpXss=\'{tag}\'">"><svg onload="window.__tpXss=\'{tag}\'">'
+
+    def probe_xss(self, label: str) -> None:
+        """Preenche o campo com um marcador inofensivo (não faz requisição nem altera nada além do texto).
+        Se em QUALQUER passo seguinte o marcador executar, o Recorder registra XSS (refletido ou armazenado)."""
+        self._active_allowed()
+        tag = f"{os.environ.get('TP_CASE_CODE', 'caso')}:{_slug(label)[:30]}"
+        self.fill(label, self.XSS_PAYLOAD.format(tag=tag))
+        self.rec.note(f'Marcador de XSS inserido em "{label}"')
+
+    def expect_no_xss(self) -> None:
+        fired = self._ensure_page().evaluate("() => window.__tpXss || null")
+        if fired:
+            raise StepFailed(f"XSS: o marcador injetado em {fired} foi executado pela página")
+
+    def probe_auth(self, path: str, login_hint: str = "login") -> None:
+        """Abre a rota num navegador SEM sessão: o app deve pedir login (redirecionar ou negar)."""
+        self._active_allowed()
+        pg = self._ensure_page()
+        browser = pg.context.browser
+        if browser is None:
+            raise AgentRequired("Sondagem sem sessão precisa do modo de navegador isolado")
+        ctx = browser.new_context(viewport=self.viewport, locale="pt-BR")
+        try:
+            p2 = ctx.new_page()
+            resp = p2.goto(self._url(path), wait_until="domcontentloaded")
+            p2.wait_for_timeout(800)
+            url, body = p2.url.lower(), (p2.inner_text("body") or "").lower()
+            asks_login = any(w in url for w in (login_hint, "signin", "entrar", "auth", "sso")) or \
+                any(w in body for w in ("entrar", "login", "senha", "acesso negado", "não autorizado", "unauthorized", "forbidden")) or \
+                (resp is not None and resp.status in (401, 403))
+            if not asks_login:
+                shot = self.evidence_dir / f"sem_login_{_slug(path)[:40]}.png"
+                try:
+                    p2.screenshot(path=str(shot))
+                    self.emit(type="evidence_file", kind="screenshot", path=str(shot))
+                except Exception:  # noqa: BLE001
+                    pass
+                self.rec._sec("auth_missing", "critical", "Tela protegida acessível sem login",
+                              f"{path} abriu o conteúdo sem sessão (status {resp.status if resp else '?'}).", self._url(path))
+                raise StepFailed(f'"{path}" abriu sem login: falta controle de acesso (OWASP A01)')
+        finally:
+            ctx.close()
+
+    def probe_upload(self, label: str, path: str, error_text: str | None = None) -> None:
+        """Envia um arquivo que o app deveria recusar (ex.: .exe, .html, arquivo gigante): espera mensagem de erro
+        ou que o arquivo não seja aceito."""
+        self._active_allowed()
+        self.upload(label, path)
+        pg = self._ensure_page()
+        pg.wait_for_timeout(1200)
+        body = (pg.inner_text("body") or "").lower()
+        rejected = (error_text and error_text.lower() in body) or any(w in body for w in (
+            "não permitido", "nao permitido", "inválido", "invalido", "formato", "tipo de arquivo", "não suportado", "extensão"))
+        if not rejected:
+            name = Path(path).name
+            if name.lower() in body:
+                self.rec._sec("upload_unrestricted", "high", "Upload aceita tipo de arquivo proibido",
+                              f'"{name}" foi aceito em "{label}" sem aviso.', self.rec._url())
+                raise StepFailed(f'O app aceitou "{name}" em "{label}" (sem validação de tipo: OWASP A04/ASVS 12.2)')
+
+    def press(self, key: str) -> None:
+        self._ensure_page().keyboard.press(key)
 
     # ---------- simulação de usuário real ----------
     def _pause(self, a: float = 0.06, b: float = 0.22) -> None:

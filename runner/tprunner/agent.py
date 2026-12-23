@@ -55,6 +55,24 @@ class Guardrails:
         self.max_seconds = int(cfg.get("max_minutes", 45)) * 60
         self.approval_words = cfg.get("approval_for") or []
         self.started = time.time()
+        # anti-loop ("Ralph loop"): o agente repetindo a mesma ação, ou girando num ciclo curto, sem progresso
+        self.max_repeat = int(cfg.get("max_same_action", 3))
+        self.history: list[str] = []
+
+    def loop_check(self, action: dict) -> str | None:
+        sig = f"{action.get('tool')}|{'|'.join(str(a)[:120] for a in action.get('args', []))}".lower()
+        self.history.append(sig)
+        h = self.history[-12:]
+        limit = self.max_repeat
+        if re.search(r"pr[oó]xim|avan[cç]ar|continuar|seguinte|next", sig):
+            limit = max(limit, 10)        # assistentes de várias etapas: "Próximo" repetido é o caminho normal
+        if len(h) >= limit and len(set(h[-limit:])) == 1:
+            return f"repetiu {self.max_repeat}× a mesma ação ({sig[:80]})"
+        for period in (2, 3):     # A,B,A,B,A,B  ou  A,B,C,A,B,C,A,B,C
+            n = period * 3
+            if len(h) >= n and all(h[-n + i] == h[-n + i % period] for i in range(n)) and len(set(h[-period:])) > 1:
+                return f"ciclo de {period} ações repetido 3× sem progresso"
+        return None
 
     def needs_approval(self, step: str, action: dict) -> bool:
         """Só ações que disparam algo (clique) em elementos cujo texto indica envio, exclusão, pagamento..."""
@@ -135,6 +153,7 @@ def _run_builtin(runner, job: dict) -> None:
                 break
             action = interpret(step)
             act("thought", {"step": step, "plan": action or "pedir à IA do servidor"})
+            from_ai = action is None
             if action is None:
                 action = _ask_server(runner, goal, step, tp)
                 if action:
@@ -142,6 +161,11 @@ def _run_builtin(runner, job: dict) -> None:
             if action is None:
                 with _step_ctx(tp, i, step):
                     raise StepFailed("O agente não conseguiu interpretar este passo (configure um provedor de IA ou use frases objetivas)")
+            loop = guard.loop_check(action) if from_ai else None
+            if loop:
+                act("loop_detected", {"reason": loop})
+                status, error = "failed", f"Agente interrompido: {loop}"
+                break
             if guard.needs_approval(step, action):
                 aid = runner.events([{"type": "approval_request", "session_id": session_id, "case_run_id": cr, "action": action,
                                       "reason": f"Ação sensível: {step}"}])[0].get("approval_id")

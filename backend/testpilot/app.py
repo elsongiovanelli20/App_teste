@@ -31,7 +31,7 @@ log = logging.getLogger("testpilot")
 VERSION = "1.3.1"
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024          # fontes (documentos, vídeos curtos)
 MAX_EVIDENCE_BYTES = 300 * 1024 * 1024        # evidências do runner (vídeo/trace)
-EVIDENCE_KINDS = {"screenshot", "video", "log", "har", "trace", "dom", "json", "other", "a11y", "perf", "network", "console", "api", "security"}
+EVIDENCE_KINDS = {"screenshot", "video", "log", "har", "trace", "dom", "json", "other", "a11y", "perf", "network", "console", "api", "security", "ux"}
 
 # CSP da interface: só scripts do próprio servidor; estilos inline do React; imagens de evidência via blob/data.
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "

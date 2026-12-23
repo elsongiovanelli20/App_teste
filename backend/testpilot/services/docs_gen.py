@@ -69,7 +69,8 @@ def pdd_heuristic(f: dict) -> str:
            "## 1. Objetivo", p.get("description") or "_A confirmar com a área de negócio._", "",
            "## 2. Atores e áreas"]
     out.append(_table(["Área", "Ator", "Objetivo", "Entrada"], [[a["name"], a.get("persona"), a.get("goal"), a.get("entry")] for a in f["areas"]]))
-    out += ["## 3. Fluxos do processo"]
+    from testpilot.services import diagrams
+    out += ["## 3. Fluxos do processo", "", diagrams.pdd_diagrams(f)]
     for a in f["areas"]:
         for fl in (a.get("flows") or [])[:10]:
             name = fl.get("name") if isinstance(fl, dict) else str(fl)
@@ -108,7 +109,9 @@ def sdd_heuristic(f: dict) -> str:
            "API, dados e requisitos não funcionais._", "",
            "## 1. Visão geral", f"- Tipo: {p['app_type']}", f"- Stack: {', '.join(stack) or '_a confirmar_'}",
            f"- Repositório: {repo.get('url') or '_não conectado_'} ({repo.get('branch') or '—'}) · commit {(repo.get('last_commit') or '—')[:10]}", "",
-           "## 2. Rotas / telas"]
+           "## 1.1 Diagramas de arquitetura", ""]
+    from testpilot.services import diagrams
+    out += [diagrams.sdd_diagrams(f), "## 2. Rotas / telas"]
     out.append(_table(["Rota", "Arquivo"], [[k, v] for k, v in list((f["codigo"].get("route") or {}).items())[:150]]))
     out += ["## 3. API", "### 3.1 Endpoints no código"]
     out.append(_table(["Endpoint", "Arquivo"], [[k, v] for k, v in list((f["codigo"].get("endpoint") or {}).items())[:150]]))
@@ -139,13 +142,16 @@ PROMPTS = {
             "Brasil, a partir dos FATOS em JSON. Seções: 1 Objetivo; 2 Atores e papéis; 3 Fluxos (caminho feliz e alternativos, passo a "
             "passo); 4 Regras de negócio numeradas (RN-01...), cada uma com a evidência (documento, código ou tela); 5 Telas e campos, com "
             "tabela Campo | Tipo | Obrigatório | Regra/Validação | Mensagem de erro; 6 Estados e transições (ex.: status do processo); "
-            "7 Exceções e mensagens; 8 Pontos a confirmar. Use só o que está nos fatos; o que inferir, marque como (inferido). "
+            "7 Exceções e mensagens; 8 Pontos a confirmar. Sempre que ajudar o entendimento, inclua diagramas Mermaid em blocos "
+            "```mermaid (flowchart do caminho feliz e alternativos, stateDiagram-v2 dos status, sequenceDiagram entre atores). Use só o que está nos fatos; o que inferir, marque como (inferido). "
             "Não invente campos que não estão nos fatos."),
     "sdd": ("Você é arquiteto de software e QA sênior. Escreva o SDD (Solution Design Document) minucioso em Markdown, em português do "
             "Brasil, a partir dos FATOS em JSON. Seções: 1 Visão geral e stack; 2 Componentes e rotas; 3 API (tabela método | rota | "
             "propósito | status esperados | formato da resposta); 4 Modelo de dados (tabelas, colunas, obrigatoriedade, chaves); "
             "5 Integrações externas; 6 Segurança (autenticação, cabeçalhos, armazenamento de tokens, achados); 7 Requisitos não "
-            "funcionais observados (tempos); 8 Riscos técnicos e pontos a confirmar. Use só os fatos; inferências marcadas (inferido)."),
+            "funcionais observados (tempos); 8 Riscos técnicos e pontos a confirmar. Inclua diagramas Mermaid em blocos ```mermaid "
+            "sempre que ajudarem: arquitetura (flowchart em camadas, nível contêiner do C4), padrões de arquitetura usados, "
+            "sequenceDiagram das chamadas principais e erDiagram do modelo de dados. Use só os fatos; inferências marcadas (inferido)."),
 }
 
 
@@ -160,7 +166,8 @@ async def generate(project_id: int, kinds: list[str], user_id: int | None = None
         base = pdd_heuristic(facts) if kind == "pdd" else sdd_heuristic(facts)
         text, provider = base, "heuristic"
         compact = json.dumps(facts, ensure_ascii=False, default=str)[:60000]
-        res = await complete("docs", PROMPTS[kind], compact, project_id=project_id)
+        res = await complete("docs", PROMPTS[kind], compact, project_id=project_id,
+                             ground_facts=json.dumps(facts, ensure_ascii=False, default=str))
         if res and len(res.text.strip()) > 400:
             # o texto da IA vem primeiro; o inventário determinístico fica como anexo verificável
             text = res.text.strip() + "\n\n---\n\n## Anexo — inventário levantado automaticamente\n\n" + base.split("\n", 4)[-1]

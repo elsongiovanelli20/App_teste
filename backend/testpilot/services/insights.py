@@ -173,7 +173,7 @@ async def assistant_ask(ctx: Ctx, question: str, project_id: int | None = None, 
             raise AppError("no_scope", "Informe o caso, a execução ou o projeto")
     hist = [{"role": h.get("role"), "text": str(h.get("text"))[:1500]} for h in (history or [])[-6:] if h.get("role") in ("user", "assistant")]
     prompt = json.dumps({"escopo": scope, "fatos": facts, "conversa_anterior": hist, "pergunta": question}, ensure_ascii=False, default=str)
-    res = await complete("assistant", ASSISTANT_SYSTEM, prompt[:60000], project_id=pid)
+    res = await complete("assistant", ASSISTANT_SYSTEM, prompt[:60000], project_id=pid, ground_facts=prompt)
     if res and res.text.strip():
         answer, provider = res.text.strip(), res.provider
     else:
@@ -181,7 +181,9 @@ async def assistant_ask(ctx: Ctx, question: str, project_id: int | None = None, 
     sugg = {"caso": ["Por que este caso falhou?", "É defeito do app ou do teste?", "Como reproduzir manualmente?"],
             "execução": ["Resuma os defeitos do produto", "O que mudou desde a versão de referência?", "O que só falha com usuário real?"],
             "projeto": ["Quais casos estão instáveis?", "Qual a tendência de qualidade?", "Onde investir em testes?"]}[scope]
-    return {"answer": answer, "provider": provider, "scope": scope, "suggestions": sugg}
+    g = getattr(res, "grounding", None) if res else None
+    return {"answer": answer, "provider": provider, "scope": scope, "suggestions": sugg,
+            "grounding": g, "grounded": not (g and g.get("unknown"))}
 
 
 # ---------------- relatório consolidado ----------------
@@ -190,11 +192,13 @@ async def consolidated(execution_id: int) -> dict:
         facts = await _execution_facts(conn, execution_id)
         pid = facts["_project_id"]
         proj = await conn.fetchrow("SELECT key, name FROM core.projects WHERE id=$1", pid)
-        sec, api_slow, api_err, a11y = [], [], [], {}
+        sec, api_slow, api_err, a11y, layout = [], [], [], {}, {}
         evs = await conn.fetch("""SELECT ev.kind, ev.path, cr.case_code FROM run.evidences ev JOIN run.case_runs cr ON cr.id=ev.case_run_id
-                                  WHERE cr.execution_id=$1 AND ev.kind IN ('security','api','a11y')""", execution_id)
+                                  WHERE cr.execution_id=$1 AND ev.kind IN ('security','api','a11y','ux')""", execution_id)
         rev = await conn.fetchrow("SELECT title, score, metrics, advice, findings FROM qa.code_reviews WHERE project_id=$1 AND status='done' "
                                   "ORDER BY created_at DESC LIMIT 1", pid)
+        from testpilot.services.effectiveness import assess
+        eff = await assess(conn, execution_id)
         ch = await conn.fetchrow("""SELECT c.summary, c.narrative, c.diff, a.label from_label, b.label to_label FROM qa.change_reports c
                                     JOIN qa.baselines a ON a.id=c.from_id JOIN qa.baselines b ON b.id=c.to_id
                                     WHERE b.execution_id=$1 ORDER BY c.created_at DESC LIMIT 1""", execution_id)
@@ -216,6 +220,11 @@ async def consolidated(execution_id: int) -> dict:
                     api_slow.append({**a, "case": ev["case_code"]})
                 if any(s.startswith("5") or s == "falha" for s in (a.get("status") or {})):
                     api_err.append({**a, "case": ev["case_code"]})
+        elif ev["kind"] == "ux":
+            for screen, u in (d or {}).items():
+                for f in u.get("findings") or []:
+                    if f["code"] in LAYOUT_CODES:
+                        layout.setdefault((f["code"], screen), {**f, "screen": screen, "case": ev["case_code"]})
         elif ev["kind"] == "a11y":
             for page, vs in (d.get("pages") or {}).items():
                 for v in vs:
@@ -223,9 +232,92 @@ async def consolidated(execution_id: int) -> dict:
     order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
     sec.sort(key=lambda f: order.get(f["severity"], 9))
     recs = _recommendations(facts, sec, api_slow, api_err, a11y, rev, ch)
+    lay = sorted(layout.values(), key=lambda f: {"critical": 0, "high": 1, "medium": 2}.get(f["severity"], 3))
+    if lay:
+        recs.insert(1, f"Layout: {len(lay)} quebra(s) visual(is) em {len({x['screen'] for x in lay})} tela(s) — "
+                       + "; ".join(dict.fromkeys(x["title"] for x in lay[:4])) + ".")
     return {"project": dict(proj), "facts": facts, "security": sec[:60], "api_slow": api_slow[:30], "api_errors": api_err[:30],
             "a11y": [{"id": k, **{**v, "pages": sorted(v["pages"])}} for k, v in a11y.items()][:40],
-            "code_review": dict(rev) if rev else None, "changes": dict(ch) if ch else None, "recommendations": recs}
+            "code_review": dict(rev) if rev else None, "changes": dict(ch) if ch else None, "recommendations": recs,
+            "effectiveness": eff, "layout": lay[:60], "fixes": _fixes(facts, sec, api_err, api_slow, a11y, lay)}
+
+
+LAYOUT_CODES = {"blank_screen", "no_css", "text_clipped", "text_truncated", "text_overlap", "grid_overlap", "overflow_container",
+                "offscreen_cut", "control_covered", "broken_image", "template_leak", "collapsed"}
+LAYOUT_FIX = {
+    "blank_screen": "Ver o console da tela (erro de JavaScript na renderização) e a rota; a tela não pode abrir vazia.",
+    "no_css": "Conferir o caminho/carregamento do CSS (404, CSP bloqueando, base href).",
+    "text_clipped": "Permitir quebra de linha (white-space: normal), aumentar a largura ou usar text-overflow: ellipsis com title.",
+    "text_truncated": "Mostrar o texto completo em title/tooltip quando cortar com reticências.",
+    "text_overlap": "Remover posição absoluta/altura fixa do bloco; use grid/flex com gap e deixe a altura crescer com o conteúdo.",
+    "grid_overlap": "Evitar largura fixa maior que a coluna (use minmax(0,1fr), min-width:0 e quebra de palavra nos itens).",
+    "overflow_container": "Aplicar overflow-wrap:anywhere/min-width:0 na célula ou ajustar a largura da coluna.",
+    "offscreen_cut": "Revisar largura fixa/margem negativa; testar no tamanho de celular (390 px).",
+    "control_covered": "Ajustar z-index/posição do elemento fixo (cabeçalho, rodapé, banner) que cobre o campo.",
+    "broken_image": "Corrigir o caminho da imagem ou tratar a falha com imagem padrão e alt descritivo.",
+    "template_leak": "Tratar valor ausente antes de exibir (formatar, mostrar “—”) e conferir o binding do template.",
+    "collapsed": "Remover altura 0/overflow hidden do contêiner ou calcular a altura depois de carregar o conteúdo.",
+}
+
+
+FIX_BY_CODE = {
+    "csp_missing": "Enviar o cabeçalho Content-Security-Policy (comece com default-src 'self') no servidor web/proxy.",
+    "csp_unsafe_inline": "Remover 'unsafe-inline' da CSP: mover scripts inline para arquivos ou usar nonce.",
+    "hsts_missing": "Enviar Strict-Transport-Security: max-age=31536000; includeSubDomains.",
+    "clickjacking": "Enviar X-Frame-Options: DENY ou CSP frame-ancestors 'none'.",
+    "nosniff_missing": "Enviar X-Content-Type-Options: nosniff.",
+    "referrer_policy": "Enviar Referrer-Policy: strict-origin-when-cross-origin.",
+    "version_disclosure": "Ocultar versão do servidor (Server/X-Powered-By) na configuração do servidor.",
+    "cookie_httponly": "Marcar o cookie de sessão com HttpOnly.", "cookie_secure": "Marcar o cookie de sessão com Secure.",
+    "cookie_samesite": "Definir SameSite=Lax (ou Strict) no cookie de sessão.",
+    "token_in_storage": "Guardar o token em cookie HttpOnly em vez de localStorage/sessionStorage.",
+    "sensitive_in_url": "Tirar dados sensíveis (token, CPF, senha) da URL: enviar no corpo/cabeçalho.",
+    "secret_in_console": "Remover logs de token/senha no console do navegador.",
+    "mixed_content": "Carregar todos os recursos por HTTPS.", "no_https": "Servir o app somente por HTTPS.",
+    "form_over_http": "Enviar formulários apenas para URLs HTTPS.",
+    "xss_executed": "Escapar a saída (textContent em vez de innerHTML) e validar a entrada no servidor; aplicar CSP.",
+    "auth_missing": "Exigir sessão válida no servidor para a rota/API; não confiar só no menu escondido.",
+    "upload_unrestricted": "Validar tipo e conteúdo do arquivo no servidor (lista de extensões permitidas e verificação do conteúdo).",
+}
+
+
+def _fixes(facts, sec, api_err, api_slow, a11y, layout=()) -> list[dict]:
+    """Sugestões de correção concretas, com onde e a evidência que motivou cada uma."""
+    out = []
+    for c in facts["casos"]:
+        if c["status"] in ("failed", "error") and c.get("categoria") == "product":
+            out.append({"area": "Produto", "severity": "high", "what": f"{c['caso']}: falha no passo “{c['passo_que_falhou'] or '—'}”",
+                        "fix": "Corrigir o comportamento descrito na mensagem e reexecutar o caso; anexar o vídeo do caso ao defeito.",
+                        "evidence": (c.get("mensagem") or "")[:200]})
+        elif c["status"] in ("failed", "error") and c.get("categoria") in ("automation", "locator"):
+            out.append({"area": "Automação", "severity": "medium", "what": f"{c['caso']}: falha da automação, não do produto",
+                        "fix": "Revisar o localizador/espera do passo (prefira rótulo/papel acessível e espera por estado).",
+                        "evidence": (c.get("mensagem") or "")[:200]})
+    seen = set()
+    for f in sec:
+        if f["code"] in seen:
+            continue
+        seen.add(f["code"])
+        out.append({"area": "Segurança", "severity": f["severity"], "what": f["title"], "fix": FIX_BY_CODE.get(f["code"], f.get("detail") or ""),
+                    "evidence": f.get("where") or ""})
+    for a in api_err[:10]:
+        out.append({"area": "Backend", "severity": "high", "what": f"{a['method']} {a['route']} respondeu com erro",
+                    "fix": "Ver o log do servidor no horário do caso; tratar a exceção e devolver 4xx com mensagem quando for erro de entrada.",
+                    "evidence": a["case"]})
+    for a in api_slow[:10]:
+        out.append({"area": "Desempenho", "severity": "medium", "what": f"{a['method']} {a['route']} levou {a.get('ms_max')} ms",
+                    "fix": "Verificar consultas sem índice, N+1 e chamadas externas síncronas; paginar respostas grandes.", "evidence": a["case"]})
+    for k, v in list(a11y.items())[:10]:
+        if v.get("impact") in ("critical", "serious"):
+            out.append({"area": "Acessibilidade", "severity": "medium", "what": v.get("help") or k,
+                        "fix": f"Corrigir a regra WCAG “{k}” (detalhes e trecho do HTML na aba Acessibilidade da evidência).",
+                        "evidence": ", ".join(sorted(v["pages"])[:3])})
+    for f in list(layout)[:20]:
+        out.append({"area": "Layout", "severity": f["severity"], "what": f"{f['title']} — {f['screen'].split(' · ')[-1]}"
+                    + (f" ({', '.join(f.get('examples', [])[:2])})" if f.get("examples") else ""),
+                    "fix": LAYOUT_FIX.get(f["code"], ""), "evidence": f.get("case") or ""})
+    order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+    return sorted(out, key=lambda x: order.get(x["severity"], 9))[:80]
 
 
 def _recommendations(facts, sec, api_slow, api_err, a11y, rev, ch) -> list[str]:
@@ -258,6 +350,35 @@ def _recommendations(facts, sec, api_slow, api_err, a11y, rev, ch) -> list[str]:
     return out
 
 
+def _eff_html(e: dict | None) -> str:
+    if not e:
+        return ""
+    color = {"efetivo": "#0a7a4f", "parcialmente efetivo": "#9a6700", "não efetivo": "#b42318"}[e["verdict"]]
+    rcolor = {"liberar": "#0a7a4f", "liberar com ressalvas": "#9a6700"}.get(e["release"]["decision"], "#b42318")
+    dims = "".join(f"<tr><td>{escape(x['label'])}</td><td class=m>{x['weight']}%</td><td><div class=bar><i style='width:{x['score'] or 0}%'></i></div></td>"
+                   f"<td class=m>{'—' if x['score'] is None else x['score']}</td><td>{escape(x['value'])}"
+                   + (f"<div class=d>{escape(', '.join(map(str, x['gaps'][:8])))}</div>" if x.get("gaps") else "") + "</td></tr>"
+                   for x in e["dimensions"])
+    acts = "".join(f"<li>{escape(a)}</li>" for a in e["actions"])
+    gaps = "".join(f"<li>{escape(g)}</li>" for g in e["critical_gaps"])
+    return f"""<h2>O teste foi efetivo?</h2>
+<div class=k style="grid-template-columns:1fr 1fr 1fr"><div>Nota de efetividade<b>{e['score']}/100</b></div>
+<div>Veredito do teste<b style="color:{color}">{escape(e['verdict'])}</b></div>
+<div>Decisão de liberação<b style="color:{rcolor}">{escape(e['release']['decision'])}</b><span class=d>{escape(e['release']['why'])}</span></div></div>
+{f"<p><b>Impede “efetivo”:</b></p><ul>{gaps}</ul>" if gaps else ""}
+<table><tr><th>Dimensão</th><th>Peso</th><th style="width:160px"></th><th>Nota</th><th>Situação e lacunas</th></tr>{dims}</table>
+{f"<h3>Para tornar o teste mais efetivo</h3><ol>{acts}</ol>" if acts else ""}"""
+
+
+def _fixes_html(fx: list[dict]) -> str:
+    if not fx:
+        return ""
+    sev = {"critical": "crítica", "high": "alta", "medium": "média", "low": "baixa", "info": "info"}
+    rows_ = "".join(f"<tr><td>{sev.get(x['severity'], x['severity'])}</td><td>{escape(x['area'])}</td><td>{escape(x['what'])}</td>"
+                    f"<td>{escape(x['fix'])}</td><td class=m>{escape(str(x['evidence']))}</td></tr>" for x in fx)
+    return f"<h2>Sugestões de correção</h2><table><tr><th>Prioridade</th><th>Área</th><th>Problema</th><th>Correção sugerida</th><th>Evidência</th></tr>{rows_}</table>"
+
+
 def render_consolidated(d: dict, by: str) -> str:
     f = d["facts"]
     s = f.get("resumo") or {}
@@ -284,14 +405,16 @@ h1{{font-size:24px;margin:0}}h2{{font-size:17px;margin:28px 0 8px;border-bottom:
 .k{{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin:16px 0}}.k div{{border:1px solid #e3e8f0;border-radius:10px;padding:10px 12px}}
 .k b{{display:block;font-size:22px}}table{{border-collapse:collapse;width:100%;font-size:13px}}td,th{{border-bottom:1px solid #e3e8f0;padding:6px 8px;text-align:left;vertical-align:top}}
 th{{background:#f5f7fb}}.m{{font-family:Consolas,monospace;font-size:12px}}.s.passed{{color:#0a7a4f}}.s.failed,.s.error{{color:#b42318}}.s.blocked{{color:#9a6700}}
-.d{{color:#4b5768}}.sub{{color:#4b5768}}pre{{white-space:pre-wrap;background:#f8fafc;border:1px solid #e3e8f0;border-radius:8px;padding:12px}}
+.d{{color:#4b5768}}.bar{{background:#eef1f6;border-radius:4px;height:8px}}.bar i{{display:block;height:8px;border-radius:4px;background:#2f5bd3}}.sub{{color:#4b5768}}pre{{white-space:pre-wrap;background:#f8fafc;border:1px solid #e3e8f0;border-radius:8px;padding:12px}}
 @media print{{body{{margin:0}}h2{{break-after:avoid}}tr{{break-inside:avoid}}}}</style></head><body>
 <div class=sub>Provixa.IA · relatório consolidado</div><h1>{escape(d['project']['name'])} · execução {escape(f['execucao'])}</h1>
 <div class=sub>Plano {escape(f.get('plano') or '—')} · build {escape(f.get('build') or '—')} · entrada {'usuário real' if f.get('modo_entrada') == 'human' else 'preenchimento direto'}
  · gerado por {escape(by)} em {datetime.now():%d/%m/%Y %H:%M}</div>
 <div class=k><div>Casos<b>{s.get('total', 0)}</b></div><div>Passaram<b>{s.get('passed', 0)}</b></div><div>Falharam<b>{s.get('failed', 0)}</b></div>
 <div>Regressões<b>{s.get('regression', 0)}</b></div><div>Bloqueados<b>{s.get('blocked', 0)}</b></div></div>
+{_eff_html(d.get("effectiveness"))}
 <h2>Recomendações</h2><ol>{recs}</ol>
+{_fixes_html(d.get("fixes") or [])}
 {f"<h2>O que mudou desde {escape(ch['from_label'])}</h2><pre>{escape(ch.get('narrative') or '')}</pre><ul>{regs}</ul>" if ch else ""}
 {f"<h2>Preenchimento direto × usuário real</h2><ul>{modes}</ul>" if modes else ""}
 <h2>Resultado por caso</h2><table><tr><th>Caso</th><th>Título</th><th>Resultado</th><th>Passo</th><th>Mensagem</th></tr>{rows_}</table>

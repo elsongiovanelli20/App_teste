@@ -286,7 +286,7 @@ async def run_review(review_id: int) -> None:
                              "4) desempenho e redundância (quanto tempo dá para ganhar); 5) segurança. Para os 5 problemas mais importantes, "
                              "mostre o trecho atual e a versão corrigida. Português do Brasil, objetivo. Não repita achados triviais.",
                              json.dumps({"achados_estaticos": top, "metricas": metrics}, ensure_ascii=False) + "\n\nCÓDIGO:\n" + code,
-                             project_id=r["project_id"])
+                             project_id=r["project_id"], ground_facts=code + json.dumps(findings, ensure_ascii=False))
         if res and res.text.strip():
             advice, provider = res.text.strip(), res.provider
         else:

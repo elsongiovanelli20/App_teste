@@ -159,6 +159,11 @@ class Bridge:
             self.stopped = "INTERROMPIDO: limite de ações do agente atingido"
             return {"decision": "deny", "reason": self.stopped}
         action = {"tool": tool, "args": args}
+        loop = self.guard.loop_check(action)
+        if loop:
+            self.stopped = f"INTERROMPIDO: loop do agente detectado — {loop}"
+            self.act("loop_detected", {"reason": loop, "action": action})
+            return {"decision": "deny", "reason": self.stopped}
         if self.guard.needs_approval("", action):
             r = self.runner.events([{"type": "approval_request", "session_id": self.session_id, "case_run_id": self.cr, "action": action,
                                      "reason": f"Ação sensível pedida pelo agente PicoClaw: {tool} {' '.join(args)}"}])

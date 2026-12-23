@@ -102,3 +102,81 @@ async def analytics_overview(ctx: Ctx, project_id: int | None = None, days: int 
             "causes": {"by_category": [{"category": k, "label": CATEGORIES[k], "n": v} for k, v in cats.most_common()],
                        "top": top_causes},
             "worst_cases": worst, "slowest": slow, "a11y_rules": a11y_rules, "areas": areas}
+
+
+@capability("analytics.ai", permission="executions.read")
+async def analytics_ai(ctx: Ctx, days: int = 30, project_id: int | None = None) -> dict:
+    """Uso e controle da IA: chamadas, tokens, custo estimado, latência, falhas, bloqueios dos guardrails (limite,
+    loop, disjuntor), respostas com citação não verificada e loops de agente interrompidos."""
+    days = max(1, min(int(days), 365))
+    if project_id:
+        ctx.require_project(project_id)
+    async with connection() as conn:
+        args = (days, project_id)
+        where = "created_at > now() - make_interval(days => $1) AND ($2::bigint IS NULL OR project_id=$2)"
+        tot = await conn.fetchrow(f"""SELECT count(*) calls, count(*) FILTER (WHERE ok) ok, count(*) FILTER (WHERE NOT ok AND blocked IS NULL) errors,
+                count(*) FILTER (WHERE blocked IS NOT NULL) blocked, coalesce(sum(tokens_in),0) tin, coalesce(sum(tokens_out),0) tout,
+                coalesce(sum(cost_cents),0) cost, percentile_cont(0.5) WITHIN GROUP (ORDER BY latency_ms) p50,
+                percentile_cont(0.9) WITHIN GROUP (ORDER BY latency_ms) p90,
+                count(*) FILTER (WHERE grounding IS NOT NULL) grounded_checked,
+                count(*) FILTER (WHERE jsonb_array_length(coalesce(grounding->'unknown','[]'::jsonb)) > 0) ungrounded,
+                count(*) FILTER (WHERE masked) masked FROM ai.calls WHERE {where}""", *args)
+        daily = await conn.fetch(f"""SELECT date_trunc('day', created_at)::date d, count(*) calls, count(*) FILTER (WHERE NOT ok AND blocked IS NULL) errors,
+                count(*) FILTER (WHERE blocked IS NOT NULL) blocked, coalesce(sum(tokens_in + tokens_out),0) tokens, coalesce(sum(cost_cents),0) cost
+                FROM ai.calls WHERE {where} GROUP BY 1 ORDER BY 1""", *args)
+        by_task = await conn.fetch(f"""SELECT task, count(*) calls, count(*) FILTER (WHERE ok) ok, coalesce(sum(tokens_in + tokens_out),0) tokens,
+                round(avg(latency_ms)) avg_ms, count(*) FILTER (WHERE jsonb_array_length(coalesce(grounding->'unknown','[]'::jsonb)) > 0) ungrounded
+                FROM ai.calls WHERE {where} GROUP BY task ORDER BY 2 DESC""", *args)
+        by_provider = await conn.fetch(f"""SELECT provider, model, count(*) calls, count(*) FILTER (WHERE ok) ok, coalesce(sum(cost_cents),0) cost,
+                round(avg(latency_ms)) avg_ms FROM ai.calls WHERE {where} GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20""", *args)
+        blocks = await conn.fetch(f"""SELECT blocked reason, task, count(*) n, max(created_at) last FROM ai.calls WHERE {where} AND blocked IS NOT NULL
+                GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20""", *args)
+        errors = await conn.fetch(f"""SELECT provider, left(error, 160) error, count(*) n, max(created_at) last FROM ai.calls
+                WHERE {where} AND NOT ok AND blocked IS NULL GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 15""", *args)
+        loops = await conn.fetchval("""SELECT count(*) FROM agent.actions a JOIN agent.sessions s ON s.id=a.session_id
+                WHERE a.kind='loop_detected' AND a.created_at > now() - make_interval(days => $1)""", days) if await conn.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='agent' AND table_name='actions' AND column_name='created_at')") else None
+        verdicts = await conn.fetchrow("""SELECT count(*) total, count(*) FILTER (WHERE author='ai') ai, count(*) FILTER (WHERE author='user') human,
+                count(*) FILTER (WHERE decision='uncertain') uncertain FROM run.verdicts WHERE created_at > now() - make_interval(days => $1)""", days)
+        guard_cfg = await conn.fetchval("SELECT value FROM core.settings WHERE key='ai_guard'") or {}
+    t = dict(tot)
+    t["success_rate"] = round(t["ok"] / t["calls"], 3) if t["calls"] else None
+    t["grounding_rate"] = round(1 - t["ungrounded"] / t["grounded_checked"], 3) if t["grounded_checked"] else None
+    return {"totals": t, "daily": rows(daily), "by_task": rows(by_task), "by_provider": rows(by_provider), "blocks": rows(blocks),
+            "errors": rows(errors), "agent_loops_stopped": loops, "verdicts": dict(verdicts), "guard": guard_cfg}
+
+
+@capability("analytics.layers", permission="executions.read")
+async def analytics_layers(ctx: Ctx, project_id: int | None = None, days: int = 30) -> dict:
+    """Qualidade por camada ao longo do tempo: segurança, UX, acessibilidade, desempenho, API/backend, JavaScript,
+    regressões entre versões e nota da automação."""
+    days = max(1, min(int(days), 365))
+    if project_id:
+        ctx.require_project(project_id)
+    scope = ctx.principal.project_scope
+    async with connection() as conn:
+        daily = await conn.fetch("""
+            SELECT date_trunc('day', cr.created_at)::date d, count(*) cases,
+                   sum(coalesce((cr.quality->>'console_errors')::int, 0)) js_errors,
+                   sum(coalesce((cr.quality->'api'->>'errors_5xx')::int, 0)) api_5xx,
+                   sum(coalesce((cr.quality->'api'->>'slow')::int, 0)) api_slow,
+                   sum(coalesce((cr.quality->'security'->>'findings')::int, 0)) security,
+                   sum(coalesce((cr.quality->'security'->>'high')::int, 0) + coalesce((cr.quality->'security'->>'critical')::int, 0)) security_high,
+                   round(avg((cr.quality->'ux'->>'score_avg')::numeric)) ux_score,
+                   sum(coalesce((cr.quality->'a11y'->>'violations')::int, (cr.quality->'a11y'->>'total')::int, 0)) a11y,
+                   round(avg((cr.quality->'perf'->>'lcp_max_ms')::numeric)) lcp_ms
+            FROM run.case_runs cr
+            WHERE cr.created_at > now() - make_interval(days => $1) AND ($2::bigint IS NULL OR cr.project_id=$2)
+              AND ($3::bigint[] IS NULL OR cr.project_id = ANY($3)) AND cr.status NOT IN ('queued','running')
+            GROUP BY 1 ORDER BY 1""", days, project_id, list(scope) if scope is not None else None)
+        changes = await conn.fetch("""SELECT c.created_at, (c.summary->>'regressions')::int regressions, (c.summary->>'critical')::int critical,
+                    c.summary->>'verdict' verdict, b.label FROM qa.change_reports c JOIN qa.baselines b ON b.id=c.to_id
+                    WHERE ($1::bigint IS NULL OR c.project_id=$1) AND c.created_at > now() - make_interval(days => $2)
+                    ORDER BY c.created_at""", project_id, days)
+        reviews = await conn.fetch("""SELECT created_at, score, title FROM qa.code_reviews WHERE status='done'
+                    AND ($1::bigint IS NULL OR project_id=$1) AND created_at > now() - make_interval(days => $2) ORDER BY created_at""",
+                                   project_id, days)
+        modes = await conn.fetchrow("""SELECT count(*) FILTER (WHERE e.input_mode='human') human_runs, count(*) FILTER (WHERE e.input_mode='fast') fast_runs
+                    FROM run.executions e WHERE ($1::bigint IS NULL OR e.project_id=$1) AND e.queued_at > now() - make_interval(days => $2)""",
+                                    project_id, days)
+    return {"daily": rows(daily), "changes": rows(changes), "reviews": rows(reviews), "modes": dict(modes)}

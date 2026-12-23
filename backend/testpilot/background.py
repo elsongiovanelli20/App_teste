@@ -39,6 +39,10 @@ async def run_job(job: dict) -> None:
             await after_execution(p["execution_id"])
         except Exception:  # noqa: BLE001
             log.exception("linha de base falhou na execução %s", p["execution_id"])
+        try:   # relatório consolidado (efetividade do teste, decisão de liberação, sugestões de correção) junto das evidências
+            await write_consolidated(p["execution_id"])
+        except Exception:  # noqa: BLE001
+            log.exception("relatório consolidado falhou na execução %s", p["execution_id"])
         await _gate_after_execution(p["execution_id"])
         await _notify_execution(p["execution_id"])
     elif kind == "notify":
@@ -63,6 +67,26 @@ async def run_job(job: dict) -> None:
         await run_review(p["review_id"])
     else:
         raise ValueError(f"Trabalho desconhecido: {kind}")
+
+
+async def write_consolidated(execution_id: int) -> None:
+    import json
+    from pathlib import Path
+
+    from testpilot.db.pool import connection
+    from testpilot.services.insights import consolidated, render_consolidated
+    d = await consolidated(execution_id)
+    async with connection() as conn:
+        root = await conn.fetchval("SELECT root_path FROM run.executions WHERE id=$1", execution_id)
+        e = d["effectiveness"]
+        await conn.execute("UPDATE run.executions SET summary = coalesce(summary, '{}'::jsonb) || $2::jsonb WHERE id=$1", execution_id,
+                           {"effectiveness": {"score": e["score"], "verdict": e["verdict"], "release": e["release"]["decision"]}})
+    if root:
+        out = Path(root) / "relatorios"
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "consolidado.html").write_text(render_consolidated(d, "Provixa.IA (automático)"), encoding="utf-8")
+        d["facts"].pop("_project_id", None)
+        (out / "consolidado.json").write_text(json.dumps(d, ensure_ascii=False, default=str, indent=1), encoding="utf-8")
 
 
 async def _gate_after_execution(execution_id: int) -> None:

@@ -197,13 +197,17 @@ class Runner:
         env: dict[str, str] = {}
         ev = job.get("evidence") or {}
         for key, var in (("trace", "TP_TRACE"), ("console", "TP_CONSOLE"), ("network", "TP_NETWORK"), ("a11y", "TP_A11Y"),
-                         ("perf", "TP_PERF"), ("mask_sensitive", "TP_MASK"), ("video", "TP_VIDEO")):
+                         ("perf", "TP_PERF"), ("mask_sensitive", "TP_MASK"), ("video", "TP_VIDEO"), ("ux", "TP_UX")):
             if key in ev:
                 env[var] = "1" if ev[key] else "0"
         if ev.get("mask_selectors"):
             env["TP_MASK_SELECTORS"] = json.dumps(ev["mask_selectors"])
         env["TP_CASE_CODE"] = str(job.get("case_code") or "")
         env["TP_INPUT_MODE"] = str(job.get("input_mode") or "fast")
+        env["TP_SECURITY_ACTIVE"] = "1" if job.get("security_active") else "0"
+        for key, var in (("viewport", "TP_VIEWPORT"), ("timezone", "TP_TIMEZONE"), ("clock", "TP_CLOCK"), ("random_seed", "TP_RANDOM_SEED")):
+            if (job.get("browser") or {}).get(key):
+                env[var] = str(job["browser"][key])
         if job.get("credential_secret_id"):
             try:
                 v = self.post("/api/runner/secret", json={"job_id": job["id"], "secret_id": job["credential_secret_id"]})["value"]

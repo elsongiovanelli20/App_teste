@@ -46,6 +46,150 @@ AXE_RUN_JS = """async (tags) => {
 
 SLOW_API_MS = 1500
 
+# Heurísticas de usabilidade por tela (Nielsen + WCAG 2.2 + boas práticas de formulários). Só lê a página.
+UX_JS = r"""() => {
+  const vis = e => { const r = e.getBoundingClientRect(); const st = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none' && !e.closest('#__tp_overlay'); };
+  const txt = e => (e.innerText || e.value || e.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+  const sel = e => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + (e.name ? '[name=' + e.name + ']' : '');
+  const out = []; const add = (code, sev, title, detail, n, examples) => out.push({ code, severity: sev, title, detail, count: n, examples: (examples || []).slice(0, 5) });
+  const vw = innerWidth;
+  const clickables = [...document.querySelectorAll('a[href],button,[role=button],input[type=submit],input[type=button],input[type=checkbox],input[type=radio],select')].filter(vis);
+  const small = clickables.filter(e => { const r = e.getBoundingClientRect(); return (r.width < 24 || r.height < 24) && !e.closest('p,li,td'); });
+  if (small.length) add('target_size', vw < 600 ? 'high' : 'medium', 'Alvos de clique pequenos (< 24 px)', 'WCAG 2.5.8: difícil de acertar, principalmente no celular.', small.length, small.map(e => txt(e).slice(0, 40) || sel(e)));
+  const texts = [...document.querySelectorAll('p,span,label,td,li,a,button,small')].filter(e => vis(e) && e.childElementCount === 0 && txt(e).length > 2);
+  const tiny = texts.filter(e => parseFloat(getComputedStyle(e).fontSize) < 12);
+  if (tiny.length > 2) add('tiny_text', 'medium', 'Texto pequeno demais (< 12 px)', 'Leitura difícil; mínimo recomendado 14 px no corpo.', tiny.length, tiny.map(e => txt(e).slice(0, 40)));
+  const fields = [...document.querySelectorAll('input:not([type=hidden]):not([type=submit]):not([type=button]),select,textarea')].filter(vis);
+  const phOnly = fields.filter(e => !(e.labels && e.labels.length) && !e.getAttribute('aria-label') && !e.getAttribute('aria-labelledby') && e.placeholder);
+  if (phOnly.length) add('placeholder_label', 'medium', 'Campo sem rótulo (só placeholder)', 'O texto some ao digitar: o usuário esquece o que o campo pede.', phOnly.length, phOnly.map(e => e.placeholder));
+  const noLabel = fields.filter(e => !(e.labels && e.labels.length) && !e.getAttribute('aria-label') && !e.getAttribute('aria-labelledby') && !e.placeholder && !e.title);
+  if (noLabel.length) add('no_label', 'high', 'Campo sem nenhum rótulo', 'Ninguém (nem leitor de tela) sabe o que preencher.', noLabel.length, noLabel.map(sel));
+  if (fields.length > 15) add('long_form', 'medium', 'Formulário longo numa tela (' + fields.length + ' campos)', 'Divida em etapas ou agrupe; reduza campos opcionais.', fields.length);
+  const reqMarked = fields.filter(e => e.required || e.getAttribute('aria-required') === 'true');
+  const star = [...document.querySelectorAll('label')].some(l => /\*/.test(l.innerText));
+  if (reqMarked.length && !star && !document.body.innerText.match(/obrigat[óo]ri/i)) add('required_hint', 'low', 'Obrigatoriedade não sinalizada', reqMarked.length + ' campo(s) obrigatório(s) sem * ou legenda.', reqMarked.length);
+  const vague = clickables.filter(e => /^(ok|clique aqui|aqui|enviar|click here|sim|não|continuar)$/i.test(txt(e)));
+  if (vague.length > 1) add('vague_action', 'low', 'Ações com texto genérico', 'Prefira verbos que dizem o resultado ("Registrar sinistro").', vague.length, vague.map(txt));
+  const iconOnly = clickables.filter(e => !txt(e) && !e.title);
+  if (iconOnly.length) add('icon_only', 'medium', 'Botão só com ícone, sem nome', 'Sem texto, título ou aria-label: o significado depende de adivinhação.', iconOnly.length, iconOnly.map(sel));
+  const invalid = fields.filter(e => e.getAttribute('aria-invalid') === 'true' && !e.getAttribute('aria-describedby') && !e.getAttribute('aria-errormessage'));
+  if (invalid.length) add('error_unlinked', 'medium', 'Erro de campo sem mensagem ligada ao campo', 'Use aria-describedby para o leitor de tela e foco no primeiro erro.', invalid.length, invalid.map(sel));
+  if (document.documentElement.scrollWidth > vw + 4) add('h_scroll', vw < 600 ? 'high' : 'medium', 'Rolagem horizontal', 'Conteúdo mais largo que a tela (' + document.documentElement.scrollWidth + ' px em ' + vw + ' px).', 1);
+  const fonts = new Set(texts.slice(0, 400).map(e => getComputedStyle(e).fontFamily.split(',')[0].trim().toLowerCase()));
+  if (fonts.size > 3) add('font_mix', 'low', 'Muitas famílias de fonte (' + fonts.size + ')', 'Inconsistência visual.', fonts.size, [...fonts]);
+  const longLines = [...document.querySelectorAll('p')].filter(e => vis(e) && e.getBoundingClientRect().width > 900 && txt(e).length > 160);
+  if (longLines.length) add('line_length', 'low', 'Linhas de texto muito longas', 'Acima de ~90 caracteres por linha a leitura cansa.', longLines.length);
+  const btnStyles = new Set(clickables.filter(e => e.tagName === 'BUTTON').slice(0, 60).map(e => { const st = getComputedStyle(e); return st.borderRadius + '|' + st.fontSize + '|' + st.height; }));
+  if (btnStyles.size > 6) add('button_inconsistency', 'low', 'Botões com estilos muito diferentes (' + btnStyles.size + ')', 'Falta padrão visual (tamanho, cantos, fonte).', btnStyles.size);
+  const autoc = fields.filter(e => /cpf|cep|telefone|celular|e-?mail|nome/i.test((e.labels && e.labels[0] && e.labels[0].innerText) || e.name || e.placeholder || '') && !e.autocomplete && !e.inputMode && e.type === 'text');
+  if (autoc.length) add('input_hints', 'low', 'Campos sem teclado/autopreenchimento adequado', 'Use inputmode/type (numeric, email, tel) e autocomplete: menos digitação, menos erro.', autoc.length, autoc.map(e => (e.labels && e.labels[0] ? e.labels[0].innerText : e.name).slice(0, 40)));
+  const w = { high: 12, medium: 5, low: 2 };
+  const score = Math.max(0, 100 - out.reduce((a, f) => a + (w[f.severity] || 0), 0));
+  return { score, viewport: vw + 'x' + innerHeight, findings: out };
+}"""
+
+# Layout quebrado: texto cortado ou sobreposto, elementos/grades que se sobrepõem, conteúdo vazando do contêiner, imagem
+# quebrada, tela em branco/sem estilo, campo encoberto e "vazamento" de template (undefined, NaN, {{x}}). Devolve a caixa
+# de cada ocorrência (coordenadas da janela) para marcar no print do passo.
+LAYOUT_JS = r"""() => {
+  const R = e => e.getBoundingClientRect();
+  const vis = e => { const r = R(e); const st = getComputedStyle(e);
+    return r.width > 1 && r.height > 1 && st.visibility !== 'hidden' && st.display !== 'none' && +st.opacity > 0.05 && !e.closest('#__tp_overlay,[aria-hidden=true]'); };
+  const inView = r => r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
+  const box = r => ({ x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) });
+  const txt = e => (e.innerText || e.value || '').replace(/\s+/g, ' ').trim();
+  const name = e => (txt(e).slice(0, 50) || e.getAttribute('aria-label') || e.tagName.toLowerCase() + (e.id ? '#' + e.id : (e.className && typeof e.className === 'string' ? '.' + e.className.split(' ')[0] : '')));
+  const out = []; const add = (code, sev, title, detail, items) => { if (items.length) out.push({ code, severity: sev, title, detail, count: items.length,
+    examples: items.slice(0, 6).map(i => i.label), boxes: items.slice(0, 12).map(i => ({ ...i.box, label: i.label })) }); };
+  const all = [...document.body.querySelectorAll('*')].slice(0, 6000);
+  const bodyTxt = (document.body.innerText || '').trim();
+  // tela em branco / sem estilo
+  if (bodyTxt.length < 15 && !document.querySelector('img,svg,canvas,video,iframe'))
+    add('blank_screen', 'critical', 'Tela em branco', 'A página carregou sem conteúdo visível (erro de renderização ou rota quebrada).', [{ label: location.pathname, box: { x: 0, y: 0, w: innerWidth, h: innerHeight } }]);
+  const sheets = [...document.styleSheets].length + document.querySelectorAll('[style]').length;
+  if (sheets === 0 && all.length > 30) add('no_css', 'high', 'Tela sem estilo (CSS não carregou)', 'Nenhuma folha de estilo aplicada: o layout aparece cru.', [{ label: location.pathname, box: { x: 0, y: 0, w: innerWidth, h: innerHeight } }]);
+  // folhas de texto (um nó de texto direto)
+  const leaves = all.filter(e => e.childElementCount === 0 && txt(e).length > 1 && !/^(SCRIPT|STYLE|NOSCRIPT|OPTION|svg|path)$/i.test(e.tagName) && vis(e));
+  // texto cortado: conteúdo maior que a caixa com overflow escondido (sem reticências) ou reticências sem dica
+  const clipped = [], ellipsis = [];
+  for (const e of leaves.concat(all.filter(e => /^(BUTTON|A|LABEL|TH|TD)$/.test(e.tagName) && vis(e)))) {
+    const st = getComputedStyle(e);
+    const hid = /(hidden|clip)/.test(st.overflowX + st.overflow) ;
+    const overW = e.scrollWidth > e.clientWidth + 2 && e.clientWidth > 0, overH = e.scrollHeight > e.clientHeight + 3 && e.clientHeight > 0 && /(hidden|clip)/.test(st.overflowY + st.overflow);
+    if ((overW && hid) || overH) {
+      const it = { label: name(e), box: box(R(e)) };
+      if (st.textOverflow === 'ellipsis' && !overH) { if (!e.title && !e.getAttribute('aria-label')) ellipsis.push(it); }
+      else clipped.push(it);
+    }
+  }
+  add('text_clipped', 'high', 'Texto cortado', 'O texto não cabe na caixa e parte dele fica escondida (sem reticências).', clipped);
+  add('text_truncated', 'low', 'Texto truncado sem dica', 'Termina em "…" sem title/tooltip: o usuário não tem como ler o texto completo.', ellipsis);
+  // texto sobreposto: duas folhas de texto (sem relação de parentesco) com interseção relevante
+  const tl = leaves.filter(e => inView(R(e))).slice(0, 700).map(e => ({ e, r: R(e) }));
+  const over = []; const seen = new Set();
+  for (let i = 0; i < tl.length && over.length < 30; i++) for (let j = i + 1; j < tl.length; j++) {
+    const a = tl[i], b = tl[j];
+    const ix = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left), iy = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
+    if (ix <= 2 || iy <= 2) continue;
+    if (a.e.contains(b.e) || b.e.contains(a.e)) continue;
+    const small = Math.min(a.r.width * a.r.height, b.r.width * b.r.height);
+    if (ix * iy < small * 0.25) continue;
+    const pa = getComputedStyle(a.e).position, pb = getComputedStyle(b.e).position;
+    if (/(absolute|fixed)/.test(pa + pb) && (a.e.closest('[role=tooltip],[role=dialog],[role=menu],[role=listbox]') || b.e.closest('[role=tooltip],[role=dialog],[role=menu],[role=listbox]'))) continue;
+    const k = name(a.e) + '|' + name(b.e); if (seen.has(k)) continue; seen.add(k);
+    const r = { left: Math.min(a.r.left, b.r.left), top: Math.min(a.r.top, b.r.top), right: Math.max(a.r.right, b.r.right), bottom: Math.max(a.r.bottom, b.r.bottom) };
+    over.push({ label: '“' + name(a.e).slice(0, 30) + '” × “' + name(b.e).slice(0, 30) + '”', box: box({ left: r.left, top: r.top, width: r.right - r.left, height: r.bottom - r.top }) });
+  }
+  add('text_overlap', 'high', 'Textos sobrepostos', 'Dois textos ocupam o mesmo espaço e ficam ilegíveis.', over);
+  // grades/listas/flex: irmãos que se sobrepõem
+  const gridOver = [];
+  for (const c of all.filter(e => { const d = getComputedStyle(e).display; return /grid|flex/.test(d) || e.tagName === 'TABLE' || e.tagName === 'UL'; }).slice(0, 300)) {
+    const kids = [...c.children].filter(k => vis(k) && !/(absolute|fixed)/.test(getComputedStyle(k).position)).slice(0, 60).map(k => ({ k, r: R(k) }));
+    for (let i = 0; i < kids.length; i++) for (let j = i + 1; j < kids.length; j++) {
+      const a = kids[i].r, b = kids[j].r;
+      const ix = Math.min(a.right, b.right) - Math.max(a.left, b.left), iy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+      if (ix > 4 && iy > 4 && ix * iy > 0.1 * Math.min(a.width * a.height, b.width * b.height)) {
+        gridOver.push({ label: name(c).slice(0, 30) + ': itens ' + (i + 1) + ' e ' + (j + 1), box: box(c.getBoundingClientRect()) }); i = kids.length; break; }
+    }
+    if (gridOver.length > 15) break;
+  }
+  add('grid_overlap', 'high', 'Itens de grade/lista sobrepostos', 'Cartões, colunas ou linhas ocupam o mesmo espaço (layout quebrado).', gridOver);
+  // conteúdo vazando do contêiner (sem rolagem): filho além da borda do pai visível
+  const leak = [];
+  for (const e of leaves.slice(0, 1500)) {
+    const p = e.parentElement; if (!p || p === document.body) continue;
+    const st = getComputedStyle(p); if (/(auto|scroll|hidden|clip)/.test(st.overflow + st.overflowX)) continue;
+    const r = R(e), pr = R(p);
+    if (pr.width > 20 && (r.right > pr.right + 8 || r.left < pr.left - 8) && /(block|grid|flex|table-cell)/.test(st.display))
+      leak.push({ label: name(e), box: box(r) });
+    if (leak.length > 20) break;
+  }
+  add('overflow_container', 'medium', 'Conteúdo vazando da caixa', 'Texto/elemento passa da borda do contêiner (ex.: célula de grade estreita).', leak);
+  // cortado pela borda da tela
+  const edge = leaves.filter(e => { const r = R(e); return r.right > innerWidth + 2 && r.left < innerWidth && document.documentElement.scrollWidth <= innerWidth + 4; }).map(e => ({ label: name(e), box: box(R(e)) }));
+  add('offscreen_cut', 'high', 'Conteúdo cortado na borda da tela', 'Parte do elemento fica fora da tela e não dá para rolar até ele.', edge);
+  // controles sobrepostos / campo encoberto
+  const ctrls = [...document.querySelectorAll('input:not([type=hidden]),select,textarea,button,a[href],[role=button]')].filter(vis).filter(e => inView(R(e))).slice(0, 300);
+  const covered = [];
+  for (const e of ctrls) { const r = R(e); const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) continue;
+    const top = document.elementFromPoint(x, y);
+    if (top && top !== e && !e.contains(top) && !top.contains(e) && !(e.labels && [...e.labels].some(l => l.contains(top))) && !top.closest('#__tp_overlay') && !(e.closest('label') && e.closest('label').contains(top)))
+      covered.push({ label: name(e) + ' (coberto por ' + name(top).slice(0, 30) + ')', box: box(r) }); }
+  add('control_covered', 'high', 'Campo ou botão encoberto', 'Outro elemento fica por cima do controle: o usuário não consegue clicar/digitar.', covered);
+  // imagens quebradas
+  const broken = [...document.images].filter(i => vis(i) && i.complete && i.naturalWidth === 0).map(i => ({ label: (i.alt || i.src.split('/').pop() || 'imagem').slice(0, 50), box: box(R(i)) }));
+  add('broken_image', 'medium', 'Imagem quebrada', 'A imagem não carregou (ícone de imagem quebrada ou espaço vazio).', broken);
+  // vazamento de template / valor técnico na tela
+  const leakTxt = leaves.filter(e => /(^|\s)(undefined|null|NaN|\[object Object\]|Invalid Date)(\s|$)|\{\{[^}]+\}\}|\$\{[^}]+\}|lorem ipsum/i.test(txt(e))).map(e => ({ label: txt(e).slice(0, 60), box: box(R(e)) }));
+  add('template_leak', 'high', 'Valor técnico exibido ao usuário', 'Texto como "undefined", "NaN", "{{campo}}" ou "Lorem ipsum" na tela.', leakTxt);
+  // botões/textos com altura zero que deveriam aparecer (contêiner colapsado com conteúdo)
+  const collapsed = all.filter(e => e.childElementCount > 0 && txt(e).length > 3 && R(e).height < 2 && getComputedStyle(e).overflow.includes('hidden') && getComputedStyle(e).display !== 'none' && e.offsetParent).slice(0, 10).map(e => ({ label: name(e), box: box(R(e)) }));
+  add('collapsed', 'medium', 'Bloco com conteúdo, mas sem altura', 'O conteúdo existe mas fica invisível (altura 0 com overflow escondido).', collapsed);
+  return { viewport: innerWidth + 'x' + innerHeight, findings: out };
+}"""
+
 # Inventário da tela (sem valores digitados): campos, obrigatoriedade, limites, opções, botões e títulos.
 # É a camada "frontend" da linha de base: base para "o campo obrigatório do PDD sumiu" e para o diff entre versões.
 FORMS_JS = r"""() => {
@@ -71,6 +215,8 @@ FORMS_JS = r"""() => {
   const headings = [...document.querySelectorAll('h1,h2,h3,[role=heading]')].filter(vis).map(h => clean(h.innerText)).filter(Boolean).slice(0, 12);
   return { fields: fields.slice(0, 200), buttons, headings, title: document.title.slice(0, 120) };
 }"""
+LAYOUT_CODES = {"blank_screen", "no_css", "text_clipped", "text_truncated", "text_overlap", "grid_overlap", "overflow_container",
+                "offscreen_cut", "control_covered", "broken_image", "template_leak", "collapsed"}
 SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 
 # Nomes de chaves no localStorage/sessionStorage que guardam token ou dado sensível (só nomes saem da página).
@@ -161,6 +307,10 @@ class Recorder:
         self.sec: dict[str, dict] = {}              # achados de segurança (chave → achado)
         self._docs_seen: set[str] = set()
         self.screens: dict[str, dict] = {}          # tela → campos/botões/títulos vistos
+        self.ux: dict[str, dict] = {}               # tela → nota e achados de usabilidade
+        self._layout_runs = 0
+        self.layout_count = 0                       # ocorrências de layout quebrado (texto cortado/sobreposto, grade...)
+        self.ux_on = _flag("TP_UX")
         self._marks = (0, 0)
         self._url_before = ""
         self._axe: str | None = None
@@ -401,6 +551,18 @@ class Recorder:
         key = doc_key(url) if url.startswith("http") else None
         if key:
             self._inventory(key)
+            lay = self._layout(key)
+            if lay:
+                d["layout"] = lay
+        try:
+            fired = self.page.evaluate("() => window.__tpXss || null")
+            if fired:
+                self._sec("xss_executed", "critical", "XSS: script injetado foi executado",
+                          f"O marcador inofensivo do Provixa.IA executou nesta tela (origem: {str(fired)[:120]}). "
+                          "Entrada do usuário é exibida sem escapar: roubo de sessão e ações em nome do usuário.", redact_url(url))
+                d["xss"] = str(fired)[:200]
+        except Exception:  # noqa: BLE001
+            pass
         if key and self.perf_on and key not in self.perf:
             m = self._perf()
             if m:
@@ -420,6 +582,11 @@ class Recorder:
             return
         name = (inv.get("headings") or [inv.get("title") or ""])[0]
         sk = f"{key} · {name}"[:300]
+        if self.ux_on and sk not in self.ux and len(self.ux) < 60:
+            try:
+                self.ux[sk] = self.page.evaluate(UX_JS)
+            except Exception:  # noqa: BLE001
+                pass
         cur = self.screens.get(sk)
         if cur is None:
             if len(self.screens) >= 120:
@@ -432,6 +599,29 @@ class Recorder:
                 cur["fields"][f["label"]] = {k: v for k, v in f.items() if v not in (None, False) or k in ("required", "visible")}
         cur["buttons"] = sorted(set(cur["buttons"]) | set(inv.get("buttons") or []))[:80]
         cur["headings"] = sorted(set(cur["headings"]) | set(inv.get("headings") or []))[:20]
+
+    def _layout(self, key: str) -> list[dict] | None:
+        """Quebras de layout no estado atual da tela (depois da ação do passo: mensagens de erro, grades com dados)."""
+        if not self.ux_on or self._layout_runs >= 400:
+            return None
+        self._layout_runs += 1
+        try:
+            r = self.page.evaluate(LAYOUT_JS)
+        except Exception:  # noqa: BLE001
+            return None
+        found = r.get("findings") or []
+        if not found:
+            return None
+        sk = next((k for k in reversed(list(self.screens)) if k.startswith(key)), key)
+        u = self.ux.setdefault(sk, {"score": 100, "viewport": r.get("viewport"), "findings": []})
+        have = {(f["code"], tuple(f.get("examples") or [])) for f in u["findings"]}
+        for f in found:
+            if (f["code"], tuple(f.get("examples") or [])) not in have and not any(x["code"] == f["code"] for x in u["findings"]):
+                u["findings"].append({k: v for k, v in f.items() if k != "boxes"})
+        w = {"critical": 25, "high": 12, "medium": 5, "low": 2}
+        u["score"] = max(0, 100 - sum(w.get(f["severity"], 0) for f in u["findings"]))
+        self.layout_count += sum(f["count"] for f in found)
+        return found
 
     def mark_element(self, el) -> None:
         try:
@@ -523,6 +713,10 @@ class Recorder:
             p = self.dir / "desempenho.json"
             p.write_text(json.dumps(self.perf, ensure_ascii=False, indent=1), encoding="utf-8")
             out.append(("perf", p))
+        if self.ux:
+            p = self.dir / "ux.json"
+            p.write_text(json.dumps(self.ux, ensure_ascii=False, indent=1), encoding="utf-8")
+            out.append(("ux", p))
         if self.screens:
             p = self.dir / "telas.json"
             p.write_text(json.dumps(self.screens, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -558,6 +752,13 @@ class Recorder:
                         "errors_5xx": sum(n for a in apis for st, n in a["status"].items() if st.startswith("5")),
                         "slow": sum(1 for a in apis if (a["ms_max"] or 0) >= SLOW_API_MS),
                         "ms_max": max((a["ms_max"] or 0) for a in apis) or None}
+        if self.ux:
+            scores = [u.get("score", 100) for u in self.ux.values()]
+            q["ux"] = {"screens": len(scores), "score_min": min(scores), "score_avg": round(sum(scores) / len(scores)),
+                       "high": sum(1 for u in self.ux.values() for f in u.get("findings", []) if f["severity"] in ("high", "critical")),
+                       "layout": self.layout_count,
+                       "layout_codes": sorted({f["code"] for u in self.ux.values() for f in u.get("findings", [])
+                                               if f["code"] in LAYOUT_CODES})}
         if self.sec:
             by: dict[str, int] = {}
             for f in self.sec.values():

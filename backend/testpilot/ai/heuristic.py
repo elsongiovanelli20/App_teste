@@ -12,6 +12,13 @@ Também define a pequena linguagem de passos que o gerador de código transforma
   marcar "<rótulo>"  | desmarcar "<rótulo>"     (caixas de seleção e opções de rádio)
   api <MÉTODO> <caminho> [json] => <status> [contém "<texto>"] [em até <N> ms]
   aguardar <segundos>
+  enviar arquivo "<caminho na massa de teste>" em "<campo>"
+  verificar habilitado "<rótulo>"      | verificar desabilitado "<rótulo>"
+  verificar visível "<texto/rótulo>"    | verificar oculto "<texto/rótulo>"
+  confirmar diálogo [contém "<texto>"]  | cancelar diálogo [contém "<texto>"]
+  pressionar "<tecla>"                  (Enter, Tab, Escape, Control+S...)
+  testar xss em "<campo>" · verificar sem xss · testar acesso sem login "<rota>"
+  testar upload proibido "<arquivo>" em "<campo>"   (sondagens ativas: só com segurança ativa no ambiente)
 
 Diretivas do caso (linhas "- chave: valor"): esperado, modo (script|agent|hybrid), rastreia, tipo, prioridade.
 """
@@ -41,6 +48,17 @@ ACTION_RX = [
     ("uncheck", re.compile(r'^desmarcar\s+"([^"]+)"$', re.I)),
     ("api", re.compile(r'^api\s+(GET|POST|PUT|PATCH|DELETE)\s+(\S+)(?:\s+(\{.*\}))?\s*=>\s*(\d{3})(?:\s+cont[eé]m\s+"([^"]+)")?(?:\s+em\s+at[eé]\s+(\d+)\s*ms)?$', re.I)),
     ("wait", re.compile(r'^aguardar\s+(\d+(?:[.,]\d+)?)$', re.I)),
+    ("upload", re.compile(r'^enviar\s+arquivo\s+"([^"]+)"\s+(?:em|no campo|para)\s+"([^"]+)"$', re.I)),
+    ("expect_enabled", re.compile(r'^verificar\s+habilitado\s+"([^"]+)"$', re.I)),
+    ("expect_disabled", re.compile(r'^verificar\s+desabilitado\s+"([^"]+)"$', re.I)),
+    ("expect_visible", re.compile(r'^verificar\s+vis[ií]vel\s+"([^"]+)"$', re.I)),
+    ("expect_hidden", re.compile(r'^verificar\s+oculto\s+"([^"]+)"$', re.I)),
+    ("dialog", re.compile(r'^(confirmar|cancelar)\s+di[aá]logo(?:\s+cont[eé]m\s+"([^"]+)")?$', re.I)),
+    ("press", re.compile(r'^pressionar\s+"([^"]+)"$', re.I)),
+    ("probe_xss", re.compile(r'^testar\s+xss\s+(?:em|no campo)\s+"([^"]+)"$', re.I)),
+    ("expect_no_xss", re.compile(r'^verificar\s+sem\s+xss$', re.I)),
+    ("probe_auth", re.compile(r'^testar\s+acesso\s+sem\s+login\s+(?:a|em|na rota)?\s*"([^"]+)"$', re.I)),
+    ("probe_upload", re.compile(r'^testar\s+upload\s+proibido\s+"([^"]+)"\s+(?:em|no campo)\s+"([^"]+)"$', re.I)),
 ]
 
 
