@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api, fmtDate } from "../api";
-import { Card, Chip, Kpi, Page, Status, useAction, useApp, useCap } from "../ui";
+import { Card, Chip, Kpi, Page, Status, useAction, useApp, useCap, askText } from "../ui";
 
 export function VerdictsPage({ executionId }: { executionId: number | null }) {
   const { projectId, can } = useApp();
@@ -86,7 +86,7 @@ export function GatesPage() {
             {!acs.length && <tr><td colSpan={3} className="sub">Sem critérios de aceite vinculados (envie a história com AC-1, AC-2…).</td></tr>}</tbody></table>
         </Card>
         {can("gates.override") && cur.verdict !== "acceptable" && <button className="btn" style={{ alignSelf: "flex-start" }} onClick={async () => {
-          const reason = prompt("Motivo para aprovar com ressalva (fica na auditoria)"); if (reason) { await run(() => api.cap("gates.override", { gate_id: cur.id, reason }), "Aprovado com ressalva"); g.reload(); setSel(null); }
+          const reason = await askText({ title: "Aprovar com ressalva", label: "Motivo (fica registrado na auditoria)", multiline: true, ok: "Aprovar com ressalva" }); if (reason) { await run(() => api.cap("gates.override", { gate_id: cur.id, reason }), "Aprovado com ressalva"); g.reload(); setSel(null); }
         }}>Aprovar com ressalva</button>}
       </div>}
     </div>

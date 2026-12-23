@@ -155,10 +155,11 @@ async def onboarding_finish(ctx: Ctx, answers: dict, start: bool = True) -> dict
         done.append({"step": "Segurança ativa ligada no ambiente"})
     steps = [x.strip() for x in (a.get("happy_path") or "").splitlines() if x.strip()]
     if a["scope_mode"] == "partial":
-        for line in [x for x in (a.get("areas") or "").splitlines() if x.strip()]:
+        # o caminho feliz é um só: fica na primeira área (a principal); as outras recebem os fluxos delas depois
+        for i, line in enumerate([x for x in (a.get("areas") or "").splitlines() if x.strip()]):
             name, _, goal = line.partition(":")
             await scope.scope_save_area(ctx, project_id=pid, name=name.strip()[:80], goal=goal.strip() or name.strip(),
-                                        flows=[{"name": "caminho feliz", "steps": steps, "expected": a.get("expected")}] if steps else None)
+                                        flows=[{"name": "caminho feliz", "steps": steps, "expected": a.get("expected")}] if steps and i == 0 else None)
         done.append({"step": "Escopo por áreas salvo"})
     else:
         await scope.scope_save_area(ctx, project_id=pid, name="Caminho feliz", goal=a.get("expected") or a.get("goal") or "",

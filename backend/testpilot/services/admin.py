@@ -37,7 +37,7 @@ async def license_history(ctx: Ctx) -> list[dict]:
 
 
 # ---------------- configurações ----------------
-SETTING_KEYS = {"paths", "evidence", "execution", "ai_policy", "queue_priority", "agents", "defects", "notifications"}
+SETTING_KEYS = {"paths", "evidence", "execution", "ai_policy", "queue_priority", "agents", "defects", "notifications", "ai_guard"}
 AGENT_ENGINES = {"builtin", "picoclaw"}
 
 
@@ -85,6 +85,21 @@ async def settings_set(ctx: Ctx, key: str, value: dict) -> dict:
     if key == "agents":
         license_manager.ensure_module("agents")
         value = _validate_agents(value)
+    if key == "ai_guard":
+        ints = {"max_calls_per_minute": (1, 10000), "max_tokens_per_day": (1000, 10**10), "max_same_prompt": (2, 100), "same_prompt_window_min": (1, 1440),
+                "breaker_failures": (1, 100), "breaker_pause_min": (1, 1440), "compress_min_chars": (1000, 10**7)}
+        clean = {}
+        for k, v in (value or {}).items():
+            if k in ints and v is not None:
+                lo, hi = ints[k]
+                clean[k] = max(lo, min(int(v), hi))
+            elif k == "compress_rate" and v is not None:
+                clean[k] = max(0.3, min(float(v), 0.9))
+            elif k == "compress_prose":
+                clean[k] = bool(v)
+            elif k == "prices_per_mtok_usd" and isinstance(v, dict):
+                clean[k] = v
+        value = clean
     if key == "defects":
         from testpilot.services.triage import validate_defects_setting
         value = validate_defects_setting(value)
@@ -214,6 +229,9 @@ async def projects_list(ctx: Ctx, include_archived: bool = False) -> list[dict]:
                       (SELECT count(*) FROM core.scope_areas a WHERE a.project_id=p.id AND a.included) areas,
                       (SELECT base_url FROM core.environments en WHERE en.project_id=p.id ORDER BY en.id LIMIT 1) base_url,
                       (SELECT max(queued_at) FROM run.executions e WHERE e.project_id=p.id) last_execution_at,
+                      (SELECT count(*) FROM run.executions e WHERE e.project_id=p.id AND e.queued_at > now() - interval '30 days') executions_30d,
+                      (SELECT round(100.0 * count(*) FILTER (WHERE cr.status='passed') / nullif(count(*), 0)) FROM run.case_runs cr
+                        WHERE cr.project_id=p.id AND cr.finished_at > now() - interval '30 days') pass_rate_30d,
                       (SELECT json_build_object('code', e.code, 'status', e.status, 'summary', e.summary) FROM run.executions e
                         WHERE e.project_id=p.id ORDER BY e.queued_at DESC LIMIT 1) last_execution
                FROM core.projects p
@@ -266,7 +284,7 @@ async def projects_get(ctx: Ctx, project_id: int) -> dict:
         if not p:
             raise NotFound("project_not_found", "Projeto não encontrado")
         p["environments"] = rows(await conn.fetch("SELECT id, name, kind, base_url, executable, write_lock, bypass, "
-                                                  "credential_secret_id IS NOT NULL has_credential FROM core.environments "
+                                                  "credential_secret_id IS NOT NULL has_credential, security_active, db_secret_id IS NOT NULL has_database, api_spec_url FROM core.environments "
                                                   "WHERE project_id=$1 ORDER BY id", project_id))
     return p
 

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { AiWizard } from "./AiWizard";
 import { api, fmtDate, fmtDay } from "../api";
 import { IntegrationsPage } from "./Integrations";
 import { Card, Chip, ExportButtons, Icon, IconName, InPanel, Kpi, Modal, Page, PasswordInput, Status, Tabs, useAction, useApp, useCap } from "../ui";
@@ -84,7 +85,7 @@ export function ConfigPage({ section }: { section: string }) {
 }
 
 export function SettingsPage({ section = "geral" }: { section?: string }) {
-  const { can } = useApp();
+  const { can, panel } = useApp();
   const { busy, run } = useAction();
   const st = useCap("settings.get");
   const ai = useCap("ai.providers_list");
@@ -131,21 +132,27 @@ export function SettingsPage({ section = "geral" }: { section?: string }) {
             <b>{p.display}</b><span className="sub" style={{ margin: 0 }}>{p.is_cloud ? "nuvem" : "local"} · {p.secret_ref ?? "sem chave"}</span>
             <span className="mono" style={{ fontSize: 11, wordBreak: "break-all" }}>{p.base_url ?? "—"}</span>
             <span className="inline"><Status s={p.enabled ? "active" : "disabled"} label={p.enabled ? "Ligado" : "Desligado"} />
-              {p.code !== "heuristico" && <button className="btn sm" onClick={async () => {
-                const base = prompt("Endpoint", p.base_url ?? ""); if (base === null) return;
-                const model = prompt("Modelos (separados por vírgula)", (p.models ?? []).join(",")) ?? "";
-                const ref = p.is_cloud || p.vendor !== "openai_compatible" ? prompt("Referência da chave no cofre (ex.: cofre://ia/openai)", p.secret_ref ?? "") : null;
-                await run(() => api.cap("ai.provider_set", { code: p.code, enabled: !p.enabled || !!base, base_url: base, models: model.split(",").map(x => x.trim()).filter(Boolean), secret_ref: ref || null }), "Provedor atualizado"); ai.reload();
-              }}>Configurar</button>}</span></div>)}</div>
+              {p.code !== "heuristico" && <button className="btn sm" onClick={() => panel({ title: `Configurar ${p.display}`, width: "lg", body: <AiWizard existing={p} onDone={() => { ai.reload(); panel(null); }} /> })}>Configurar</button>}</span></div>)}
+            <button className="pcard add" onClick={() => panel({ title: "Adicionar provedor de IA", width: "lg", body: <AiWizard onDone={() => { ai.reload(); panel(null); }} /> })}><Icon name="plus" size={22} /><b>Adicionar provedor</b><span>OpenAI, Claude, Gemini, Azure, Ollama…</span></button></div>
           <table style={{ marginTop: 12 }}><thead><tr><th>Tarefa</th><th>Provedor e modelo</th><th>Se falhar, usar</th></tr></thead><tbody>
-            {(ai.data?.routes ?? []).map((r: any) => <tr key={r.task}><td>{({ ingest: "Leitura de documentos e vídeos", mapping_vision: "Mapeamento visual e OCR", code_analysis: "Análise do código-fonte", plan: "Estruturação do plano", codegen: "Geração do código Python", agent: "Agentes de execução", diagnosis: "Diagnóstico de falhas", verdict: "Parecer de aceitação" } as any)[r.task]}</td>
-              <td><select value={r.provider} onChange={async e => { const model = prompt("Modelo", r.model ?? "") ?? ""; await run(() => api.cap("ai.route_set", { task: r.task, provider: e.target.value, model: model || null, fallback: r.fallback, fallback_model: r.fallback_model }), "Rota salva"); ai.reload(); }}>
-                {(ai.data?.providers ?? []).map((p: any) => <option key={p.code} value={p.code}>{p.display}</option>)}</select>{r.model && <span className="mono sub"> {r.model}</span>}</td>
+            {(ai.data?.routes ?? []).map((r: any) => <tr key={r.task}><td>{(({ ingest: "Leitura de documentos e vídeos", mapping_vision: "Mapeamento visual e OCR", code_analysis: "Análise do código-fonte", plan: "Estruturação do plano", codegen: "Geração do código Python", agent: "Agentes de execução", diagnosis: "Diagnóstico de falhas", verdict: "Parecer de aceitação", docs: "PDD e SDD", review: "Revisão de código", report: "Relatórios", assistant: "Assistente" } as any)[r.task] ?? r.task)}</td>
+              <td><div className="inline" style={{ gap: 6, flexWrap: "nowrap" }}><select value={r.provider} aria-label="Provedor" onChange={async e => { const pv = (ai.data?.providers ?? []).find((x: any) => x.code === e.target.value); await run(() => api.cap("ai.route_set", { task: r.task, provider: e.target.value, model: pv?.models?.[0] ?? null, fallback: r.fallback, fallback_model: r.fallback_model }), "Rota salva"); ai.reload(); }}>
+                {(ai.data?.providers ?? []).filter((p: any) => p.enabled || p.code === r.provider).map((p: any) => <option key={p.code} value={p.code}>{p.display}</option>)}</select>
+                {((ai.data?.providers ?? []).find((x: any) => x.code === r.provider)?.models ?? []).length > 0 && <select className="mono" aria-label="Modelo" value={r.model ?? ""} onChange={async e => { await run(() => api.cap("ai.route_set", { task: r.task, provider: r.provider, model: e.target.value || null, fallback: r.fallback, fallback_model: r.fallback_model }), "Modelo salvo"); ai.reload(); }}>
+                  {((ai.data?.providers ?? []).find((x: any) => x.code === r.provider)?.models ?? []).map((m: string) => <option key={m} value={m}>{m}</option>)}</select>}</div></td>
               <td><select value={r.fallback ?? ""} onChange={async e => { await run(() => api.cap("ai.route_set", { task: r.task, provider: r.provider, model: r.model, fallback: e.target.value || null }), "Reserva salva"); ai.reload(); }}>
                 <option value="">nenhum (usa o heurístico)</option>{(ai.data?.providers ?? []).map((p: any) => <option key={p.code} value={p.code}>{p.display}</option>)}</select></td></tr>)}</tbody></table>
           <div style={{ marginTop: 12 }}><JsonGroup title="Política de dados" k="ai_policy" value={s.ai_policy} onSave={save} fields={[["allow_cloud", "Permitir envio a provedores de nuvem", "bool"], ["mask_pii", "Mascarar CPF, CNPJ, valores e e-mails antes de enviar", "bool"],
             ["confidential_local_only", "Fontes confidenciais: só modelo local", "bool"], ["monthly_budget_cents", "Limite de gasto mensal (centavos)", "num"], ["log_calls", "Registrar cada chamada", "bool"]]} /></div>
         </Card>
+    </div>}
+    {section === "ia" && <div className="row">
+      <div style={{ flex: "1 1 420px" }}><JsonGroup title="Controles anti-alucinação e anti-loop" k="ai_guard" value={s.ai_guard} onSave={save} fields={[["max_calls_per_minute", "Chamadas por minuto (limite)", "num"],
+        ["max_tokens_per_day", "Tokens por dia (limite)", "num"], ["max_same_prompt", "Mesma pergunta repetida: bloquear a partir de", "num"], ["same_prompt_window_min", "Janela da repetição (min)", "num"],
+        ["breaker_failures", "Falhas seguidas para pausar o provedor", "num"], ["breaker_pause_min", "Pausa do provedor (min)", "num"]]} /></div>
+      <div style={{ flex: "1 1 420px" }}><JsonGroup title="Economia de tokens" k="ai_guard" value={s.ai_guard} onSave={save} fields={[["compress_prose", "Comprimir textos longos com LLMLingua-2 (opcional, exige o pacote instalado)", "bool"],
+        ["compress_min_chars", "Comprimir só textos acima de (caracteres)", "num"], ["compress_rate", "Taxa de compressão (0,3–0,9)", "num"]]} />
+        <div className="sub" style={{ padding: "8px 4px" }}>Sempre ativos, sem perda: codificação compacta dos fatos, cache exato de respostas e execução sem IA quando o script passa limpo. Os resultados aparecem em Análises → IA.</div></div>
     </div>}
     {section === "ia" && <AgentEngineCard value={s.agents} onSave={save} />}
     {section === "cofre" && (can("settings.manage") ? <div style={{ maxWidth: 640 }}>

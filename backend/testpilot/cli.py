@@ -22,6 +22,12 @@ def main() -> None:
     sr.add_argument("path")
     lic = sub.add_parser("install-license", help="Instala chave de liberação a partir de texto ou arquivo .lic")
     lic.add_argument("value")
+    er = sub.add_parser("enroll-runner", help="Cadastra o runner desta máquina e grava runner.json (instalação por usuário)")
+    er.add_argument("--config", required=True, help="caminho do runner.json a gravar")
+    er.add_argument("--server", required=True)
+    er.add_argument("--work-dir", required=True)
+    er.add_argument("--channel", default="")
+    er.add_argument("--executable", default="")
     a = ap.parse_args()
     _network()
 
@@ -47,6 +53,8 @@ def main() -> None:
         asyncio.run(_set_root(a.path))
     elif a.cmd == "install-license":
         asyncio.run(_install(a.value))
+    elif a.cmd == "enroll-runner":
+        asyncio.run(_enroll_runner(a))
 
 
 def _network() -> None:
@@ -96,3 +104,38 @@ async def _set_root(path: str) -> None:
     finally:
         await c.close()
     print("Diretório raiz:", path)
+
+
+async def _enroll_runner(a) -> None:
+    """Cadastra a máquina local como runner (só quando ainda não há runner.json válido) e grava a configuração."""
+    import json
+    import platform
+    from pathlib import Path
+    from testpilot.config import get_settings
+    from testpilot.core.capability import Ctx
+    from testpilot.db.pool import connection, init_pool
+    from testpilot.licensing.manager import license_manager
+    from testpilot.security.auth import SYSTEM
+    from testpilot.services.monitoring import machines_enroll
+    cfg_path = Path(a.config)
+    s = get_settings()
+    await init_pool(s.database_url)
+    license_manager.configure(s.license_public_key)
+    await license_manager.refresh()
+    host = platform.node() or "local"
+    code = f"LOCAL-{host}"[:40].upper()
+    async with connection() as conn:
+        exists = await conn.fetchval("SELECT 1 FROM run.machines WHERE code=$1 AND status <> 'disabled'", code)
+        if exists and cfg_path.exists():
+            print("runner já cadastrado"); return
+        if exists:
+            await conn.execute("UPDATE run.machines SET status='disabled', code=code || '-old-' || id WHERE code=$1", code)
+    r = await machines_enroll(Ctx(principal=SYSTEM), code=code, hostname=host, kind="web", max_slots=2)
+    cfg = {"server": a.server, "token": r["runner_token"], "slots": 2, "work_dir": a.work_dir, "headless": "1", "browser_mode": "isolated"}
+    if a.executable:
+        cfg["browser_executable"] = a.executable
+    elif a.channel:
+        cfg["browser_channel"] = a.channel
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    print(f"runner {code} cadastrado")

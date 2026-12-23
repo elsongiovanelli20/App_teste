@@ -78,14 +78,15 @@ async def assess(project_id: int, user_id: int | None = None) -> dict:
     plan = heuristic.structure_plan(text, reqs) if text else {"suites": []}
     for s in plan["suites"]:
         for c in s["cases"]:
-            has_check = any((st["parsed"] and st["parsed"]["kind"].startswith(("expect", "api"))) or
+            has_check = any((st["parsed"] and st["parsed"]["kind"].startswith(("expect", "api", "probe_"))) or
                             re.search(r"\b(verifi|confirm|valid|deve (aparecer|exibir|mostrar)|garanta)", st["action"], re.I)
                             for st in c["steps"])
             if not c.get("expected") and not has_check:
                 add("expected", f"Qual é o resultado esperado de {c['code']} — “{c['title']}”? (o que deve aparecer ou acontecer)", {"case_code": c["code"]})
             for st in c["steps"]:
                 pr = st["parsed"]
-                if pr and pr["kind"] in ("fill", "select", "expect_field") and labels and pr["args"][0].strip().lower() not in labels:
+                if pr and pr["kind"] in ("fill", "select", "expect_field") and labels and pr["args"][0].strip().lower() not in labels \
+                        and not pr["args"][0].strip().startswith(("#", "[", "css=", "xpath=", "//")):
                     add("field_unknown", f"Em {c['code']}, o campo “{pr['args'][0]}” não foi encontrado no mapeamento do app. Qual é o nome exato na tela?",
                         {"case_code": c["code"], "label": pr["args"][0]}, blocking=False)
                 if pr is None and c.get("exec_mode") == "script":
@@ -116,6 +117,10 @@ async def assess(project_id: int, user_id: int | None = None) -> dict:
                 pass
 
     async with transaction() as conn:
+        # pergunta automática que a nova análise já não levanta (fonte corrigida, regra nova) sai sozinha da fila
+        await conn.execute("""UPDATE kb.gaps SET status='dismissed', answer='Resolvida: a análise atual das fontes não levanta mais esta dúvida',
+                                     answered_at=now() WHERE project_id=$1 AND status='open' AND source='heuristic' AND NOT (question = ANY($2))""",
+                           project_id, [g["question"] for g in found])
         for g in found:
             await conn.execute("""INSERT INTO kb.gaps (project_id, question, kind, target, blocking, source) VALUES ($1,$2,$3,$4,$5,'heuristic')
                                   ON CONFLICT (project_id, kind, md5(question)) WHERE status='open' DO NOTHING""",

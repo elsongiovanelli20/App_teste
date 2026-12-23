@@ -224,10 +224,13 @@ def scope_prompt(sc: dict) -> str:
     return "\n".join(lines)
 
 
-def scope_plan_text(sc: dict) -> str:
-    """Fluxos das áreas na linguagem do plano, para o motor heurístico: cada área vira suíte e cada fluxo vira caso."""
+def scope_plan_text(sc: dict, sources_have_cases: bool = False) -> str:
+    """Fluxos das áreas na linguagem do plano, para o motor heurístico: cada área vira suíte e cada fluxo vira caso.
+    Área sem fluxo vira um caso exploratório só quando as fontes não trazem casos prontos (senão duplicaria o plano do usuário)."""
     out = []
     for a in sorted([a for a in sc["areas"] if a["included"]], key=lambda x: (x["priority"], x["ord"])):
+        if not a["flows"] and sources_have_cases:
+            continue
         flows = a["flows"] or ([{"name": a["goal"] or a["name"], "steps": [f"abrir {a['entry']}"] if a.get("entry") else [], "expected": a["goal"]}])
         out.append(f"Suíte: {a['name']}")
         for f in flows:

@@ -1,3 +1,4 @@
+import { createRoot } from "react-dom/client";
 import { createContext, ReactNode, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import { api, ApiError } from "./api";
 
@@ -244,6 +245,10 @@ const P: Record<string, string> = {
   network: "M12 5a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM5 23a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM19 23a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM12 5v7M12 12l-7 7M12 12l7 7",
   terminal: "M4 5h16v14H4zM8 10l3 2.5L8 15M13 15h4",
   wand: "M15 4V2M15 10V8M19 6h2M9 6h2M17.8 3.2 19.2 1.8M12.2 8.8 10.8 10.2M17.8 8.8l1.4 1.4M3 21 13 11",
+  send: "M4 12 20 4l-6 16-3-7-7-1zM11 13l4-4",
+  chat: "M4 5h16v11H9l-5 4z",
+  analytics: "M4 20V10M10 20V4M16 20v-7M22 20H2",
+  evidence: "M4 4h11l5 5v11H4zM14 4v6h6M8 14l2.5 2.5L16 11",
   play2: "M7 4v16l13-8z",
 };
 export type IconName = keyof typeof P;
@@ -289,4 +294,31 @@ export function ExportButtons({ kind, filters = {}, compact = false }: { kind: s
   const go = async (format: string) => { try { await downloadExport({ kind, format, ...filters }); } catch (e: any) { toast(e.message, true); } };
   return <span className="inline" role="group" aria-label="Exportar">{!compact && <span className="sub" style={{ margin: 0 }}>Exportar:</span>}
     {["xlsx", "csv", "html", "json"].map(f => <button key={f} className="btn sm" onClick={() => go(f)}>{f.toUpperCase()}</button>)}</span>;
+}
+
+// Pergunta curta em diálogo próprio (substitui o prompt() do navegador): acessível, com tema e validação.
+export function askText(o: { title: string; label: string; initial?: string; placeholder?: string; optional?: boolean; multiline?: boolean; ok?: string; help?: string }): Promise<string | null> {
+  return new Promise(resolve => {
+    const host = document.createElement("div"); document.body.appendChild(host);
+    const root = createRoot(host);
+    const done = (v: string | null) => { root.unmount(); host.remove(); resolve(v); };
+    function Ask() {
+      const [v, setV] = useState(o.initial ?? "");
+      const ok = o.optional || v.trim().length > 0;
+      const submit = () => ok && done(v.trim());
+      return <div className="modal-bg ask-bg" onClick={() => done(null)}>
+        <form className="modal" role="dialog" aria-modal="true" aria-label={o.title} onClick={e => e.stopPropagation()} onSubmit={e => { e.preventDefault(); submit(); }}
+          onKeyDown={e => e.key === "Escape" && done(null)}>
+          <h2 style={{ margin: 0 }}>{o.title}</h2>
+          <label className="f">{o.label}
+            {o.multiline ? <textarea autoFocus rows={4} value={v} placeholder={o.placeholder} onChange={e => setV(e.target.value)} />
+              : <input autoFocus value={v} placeholder={o.placeholder} onChange={e => setV(e.target.value)} />}</label>
+          {o.help && <div className="sub" style={{ margin: 0 }}>{o.help}</div>}
+          <div className="inline" style={{ justifyContent: "flex-end" }}>
+            <button type="button" className="btn" onClick={() => done(null)}>Cancelar</button>
+            <button type="submit" className="btn p" disabled={!ok}>{o.ok ?? "Confirmar"}</button></div>
+        </form></div>;
+    }
+    root.render(<Ask />);
+  });
 }

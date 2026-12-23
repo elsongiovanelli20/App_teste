@@ -24,7 +24,7 @@ from pathlib import Path
 
 import httpx
 
-VERSION = "1.3.1"
+VERSION = "1.4.0"
 
 
 def load_config() -> dict:
@@ -328,9 +328,13 @@ class Runner:
             env["TP_BROWSER_EXECUTABLE"] = self.cfg["browser_executable"]
         self.events([{"type": "case_started", "case_run_id": cr, "attempt": job.get("attempt", 1), "case_code": job["case_code"]}])
         t0 = time.time()
+        # saída direto em arquivo: com PIPE lido só no fim, um traceback maior que o buffer do pipe (~4 KB no Windows)
+        # deixava o pytest travado para sempre no flush final
+        log_path = run_dir / "pytest.log"
+        log_fh = log_path.open("w", encoding="utf-8", errors="replace")
         proc = subprocess.Popen([sys.executable, "-m", "pytest", job["test_file"], "-q", "-p", "no:cacheprovider", "--no-header",
                                  "-rN", f"--junitxml={run_dir / 'junit.xml'}"], cwd=ws, env=env,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                                stdout=log_fh, stderr=subprocess.STDOUT, text=True)
         pos, result, uploaded = 0, None, set()
         while True:
             finished = proc.poll() is not None
@@ -371,8 +375,13 @@ class Runner:
                 break
             time.sleep(0.3)
         hdone.set()
-        out = proc.stdout.read() if proc.stdout else ""
-        (run_dir / "pytest.log").write_text(out, encoding="utf-8")
+        if proc.poll() is None:
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        log_fh.close()
+        out = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
         for f in [run_dir / "pytest.log", run_dir / "junit.xml", *sorted((run_dir / "evidencias").glob("*.txt"))]:
             if f.exists():
                 try:

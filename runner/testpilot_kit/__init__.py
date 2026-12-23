@@ -240,6 +240,8 @@ class TP:
             ctx.set_extra_http_headers(extra)
         self.page = ctx.new_page()
         self.page.set_default_timeout(self.timeout_ms)
+        # abrir página espera mais que um passo: apps reais carregam CSS/JS de CDN antes do DOM ficar pronto
+        self.page.set_default_navigation_timeout(max(self.timeout_ms, int(float(os.environ.get("TP_NAV_TIMEOUT_S", "45")) * 1000)))
         self.page.on("dialog", self._on_dialog)
         self._ctx = ctx
         self.rec.attach(ctx, self.page)
@@ -348,8 +350,21 @@ class TP:
         self._locator_used = "url"
         self.check_challenge()
 
+    def _explicit(self, label: str):
+        """Seletor explícito escrito pelo testador: "#id", "[data-x=y]", "css=...", "xpath=..." (ou None se for um rótulo)."""
+        pg = self._ensure_page()
+        if label.startswith(("#", "[", "css=")):
+            return "css", pg.locator(label[4:] if label.startswith("css=") else label)
+        if label.startswith(("xpath=", "//")):
+            return "xpath", pg.locator(label if label.startswith("xpath=") else "xpath=" + label)
+        return None
+
     def _candidates(self, label: str, kind: str):
         pg = self._ensure_page()
+        ex = self._explicit(label)
+        if ex:
+            yield ex
+            return
         obj = self.objects.get(label)
         if obj:
             for loc in obj.get("locators", []):
@@ -518,6 +533,15 @@ class TP:
 
     def _any(self, label: str):
         pg = self._ensure_page()
+        ex = self._explicit(label)
+        if ex:     # seletor explícito: só ele vale (não cai para texto parecido)
+            try:
+                if ex[1].count() > 0:
+                    self._locator_used = ex[0]
+                    return ex[1].first
+            except Exception:  # noqa: BLE001
+                pass
+            return None
         for strategy, loc in (("aria", pg.get_by_label(label, exact=True)), ("aria", pg.get_by_role("button", name=label)),
                               ("aria", pg.get_by_role("link", name=label)), ("testid", pg.get_by_test_id(_slug(label))),
                               ("text", pg.get_by_text(label, exact=True)), ("text", pg.get_by_text(label))):
@@ -582,6 +606,7 @@ class TP:
         ctx = browser.new_context(viewport=self.viewport, locale="pt-BR")
         try:
             p2 = ctx.new_page()
+            p2.set_default_navigation_timeout(int(float(os.environ.get("TP_NAV_TIMEOUT_S", "45")) * 1000))
             resp = p2.goto(self._url(path), wait_until="domcontentloaded")
             p2.wait_for_timeout(800)
             url, body = p2.url.lower(), (p2.inner_text("body") or "").lower()
@@ -768,8 +793,9 @@ class TP:
     def check(self, label: str, on: bool = True) -> None:
         """Marca/desmarca caixa de seleção ou opção de rádio pelo rótulo."""
         pg = self._ensure_page()
-        for strategy, loc in (("aria", pg.get_by_label(label, exact=True)), ("aria", pg.get_by_role("checkbox", name=label)),
-                              ("aria", pg.get_by_role("radio", name=label)), ("testid", pg.get_by_test_id(_slug(label)))):
+        ex = self._explicit(label)
+        for strategy, loc in ((ex,) if ex else (("aria", pg.get_by_label(label, exact=True)), ("aria", pg.get_by_role("checkbox", name=label)),
+                              ("aria", pg.get_by_role("radio", name=label)), ("testid", pg.get_by_test_id(_slug(label))))):
             try:
                 if loc.count() > 0:
                     self.rec.mark_element(loc.first)

@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { api, fileUrl, fmtDate, fmtDur, openProtected } from "../api";
 import { FailureClusters } from "./Triage";
-import { Card, Chip, ExportButtons, Kpi, Modal, Page, Status, useAction, useApp, useCap } from "../ui";
+import { ExecutionView } from "./Run";
+import { Card, Chip, ExportButtons, Kpi, Modal, Page, Status, useAction, useApp, useCap, askText } from "../ui";
 
 // Detalhe da execução no painel lateral
 export function openExecution(panel: (p: any) => void, id: number, code?: string) {
-  panel({ title: code ? `Execução ${code}` : "Execução", width: "xl", href: `#/execucoes/${id}`, body: <ExecutionDetail id={id} /> });
+  panel({ title: code ? `Execução ${code}` : "Execução", width: "xl", href: `#/execucoes/${id}`, body: <ExecutionView id={id} /> });
 }
 
 export function ExecutionsPage() {
@@ -45,7 +46,7 @@ export function ExecutionDetail({ id }: { id: number }) {
       {done && <button className="btn" onClick={() => openProtected(fileUrl(`${d.root_path}/relatorios/junit.xml`))}>JUnit XML</button>}
       <a className="btn" href={`#/parecer/${d.id}`}>Parecer da IA</a>
       {done && has("quality_gate") && <button className="btn" disabled={busy} onClick={async () => {
-        const story = prompt("Avaliar entrega: código da história (ex.: FIN-1312) ou deixe vazio para avaliar a execução");
+        const story = await askText({ title: "Avaliar entrega", label: "Código da história (opcional)", placeholder: "FIN-1312", optional: true, help: "Deixe vazio para avaliar a execução inteira.", ok: "Avaliar" }); if (story === null) return;
         setGate(await run(() => api.cap("gates.evaluate", { project_id: d.project_id, ref_kind: "story", ref_key: story || d.code, execution_id: d.id, story_key: story || null })));
       }}>Avaliar entrega</button>}
       {!done && can("executions.run") && <button className="btn danger" onClick={() => run(() => api.cap("executions.abort", { execution_id: d.id }), "Execução interrompida")}>Interromper</button>}

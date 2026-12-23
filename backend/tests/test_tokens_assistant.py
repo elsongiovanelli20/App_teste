@@ -143,3 +143,37 @@ def test_ephemeral_credential_lives_only_in_memory():
     assert ephemeral.get(999002) is None
     assert "temp_password" in SENSITIVE_ARGS
 
+
+
+def test_plan_codes_are_unique_and_user_codes_win():
+    from testpilot.ai import heuristic
+    from testpilot.services.plans import unique_case_codes
+    txt = "Suíte: Área\nCaso: exploratório da área\n- abrir /\nSuíte: Plano\nCT-001 Login (REQ-1)\n- abrir /login\n- verificar texto \"ok\"\n"
+    p = heuristic.structure_plan(txt, [])
+    codes = [c["code"] for s in p["suites"] for c in s["cases"]]
+    assert "CT-001" in codes and len(set(codes)) == len(codes)            # automático pula o código reservado
+    dup = {"suites": [{"name": "A", "cases": [{"code": "CT-001", "title": "x", "steps": []}, {"code": "CT-001", "title": "x", "steps": []},
+                                              {"code": "CT-001", "title": "y", "steps": []}]}]}
+    out = [c["code"] for c in unique_case_codes(dup)["suites"][0]["cases"]]
+    assert out == ["CT-001", "CT-001-2"]                                   # igual entra uma vez; diferente ganha sufixo
+
+
+def test_empty_scope_area_does_not_duplicate_user_plan():
+    from testpilot.services.scope import scope_plan_text
+    sc = {"areas": [{"name": "Sinistro", "goal": "abrir", "flows": [], "included": True, "priority": 1, "ord": 1, "entry": None}]}
+    assert "Suíte: Sinistro" in scope_plan_text(sc)
+    assert scope_plan_text(sc, sources_have_cases=True) == ""
+
+
+def test_security_probe_counts_as_check():
+    from testpilot.ai import heuristic
+    st = heuristic.parse_step('testar acesso sem login a "/painel"')
+    assert st and st["kind"].startswith("probe_")
+
+
+def test_coverage_cases_take_free_codes():
+    from testpilot.ai import heuristic
+    txt = "Suíte: P\nCT-001 Login (REQ-1)\n- abrir /\n- verificar texto \"a\"\nCT-002 Outro (REQ-1)\n- abrir /\n- verificar texto \"b\"\n"
+    p = heuristic.structure_plan(txt, [{"code": "REQ-1", "kind": "requirement", "text": "a"}, {"code": "REQ-2", "kind": "requirement", "text": "b"}])
+    codes = [c["code"] for s in p["suites"] for c in s["cases"]]
+    assert codes == ["CT-001", "CT-002", "CT-003"]

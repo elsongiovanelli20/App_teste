@@ -1,0 +1,132 @@
+Plano de testes - Portal de Sinistros (protótipos Spr.RegistroSinistro)
+Ambiente: protótipos servidos em http://127.0.0.1:8601 (cenário 4 = comunicante interno, cenário 3 = manager/BPM)
+REQ-001: Usuário interno entra com e-mail, senha e código de 6 dígitos (2FA)
+REQ-002: Telas internas só abrem com usuário autenticado
+REQ-003: E-mail inválido é recusado no login
+REQ-010: Passo 1 identifica o veículo pela placa e preenche a operação
+REQ-011: Placa inexistente mostra mensagem clara
+REQ-012: Passo 2 busca o endereço pelo CEP e libera o próximo passo
+REQ-013: Revisão confirmada gera protocolo do sinistro
+REQ-020: Painel permite buscar sinistro por protocolo ou placa e mostra o status
+REQ-021: Detalhes do sinistro mostram o status atual
+REQ-030: Manager vê os tickets de atendimento ao entrar
+REQ-031: Analista atende ticket, responde e o ticket vai para o histórico
+REQ-032: Mensagens do atendimento não executam HTML/JavaScript
+REQ-033: Filtro de prioridade crítica mostra todos os tickets críticos
+RN-01: Placa no padrão Mercosul (AAA9A99) ou antigo (AAA-9999)
+RN-02: Data do ocorrido não pode ser futura
+
+Suíte: Acesso ao portal
+CT-001 Login interno com e-mail, senha e 2FA (REQ-001)
+- tipo: smoke
+- abrir /cenario-4-interno.html#auth-email
+- preencher "#auth-email" com "{{usuario}}"
+- preencher "#auth-password" com "{{senha}}"
+- clicar "Continuar"
+- verificar url contém "#auth-2fa"
+- preencher "css=.otp-input >> nth=0" com "1"
+- preencher "css=.otp-input >> nth=1" com "2"
+- preencher "css=.otp-input >> nth=2" com "3"
+- preencher "css=.otp-input >> nth=3" com "4"
+- preencher "css=.otp-input >> nth=4" com "5"
+- preencher "css=.otp-input >> nth=5" com "6"
+- clicar "Confirmar"
+- verificar url contém "#dashboard"
+- verificar texto "Meus Sinistros"
+CT-002 Painel exige login (REQ-002)
+- tipo: segurança
+- testar acesso sem login a "/cenario-4-interno.html#dashboard"
+CT-003 E-mail inválido é recusado no login (REQ-003)
+- tipo: negativo
+- abrir /cenario-4-interno.html#auth-email
+- preencher "#auth-email" com "nao-e-um-email"
+- preencher "#auth-password" com "qualquer"
+- clicar "Continuar"
+- verificar url contém "#auth-email"
+
+Suíte: Abertura de sinistro
+CT-004 Passo 1 - placa cadastrada preenche a operação (REQ-010, RN-01)
+- abrir /cenario-4-interno.html#sinistro-passo-1
+- preencher "Placa do Veículo" com "BRA2E19"
+- aguardar 2
+- verificar visível "#plate-found-section"
+- verificar campo "#operation-select" igual "JSL_LOGISTICA"
+- preencher "#full-name-found" com "Maria Alice de Souza"
+- preencher "#phone-found" com "(11) 98765-4321"
+- clicar "Próximo"
+- verificar url contém "#sinistro-passo-4"
+CT-005 Passo 1 - placa inexistente (REQ-011)
+- tipo: negativo
+- abrir /cenario-4-interno.html#sinistro-passo-1
+- preencher "Placa do Veículo" com "AAA1A11"
+- aguardar 2
+- verificar texto "Placa não encontrada"
+CT-006 Passo 2 - CEP preenche o endereço e libera o próximo passo (REQ-012)
+- abrir /cenario-4-interno.html#sinistro-passo-1
+- preencher "Placa do Veículo" com "BRA2E19"
+- aguardar 2
+- preencher "#full-name-found" com "Maria Alice de Souza"
+- preencher "#phone-found" com "(11) 98765-4321"
+- clicar "Próximo"
+- verificar url contém "#sinistro-passo-4"
+- selecionar "#tipo-sinistro" opção "colisao"
+- preencher "#data-hora" com "2026-12-20T10:00"
+- preencher "#cep" com "01310100"
+- preencher "#descricao" com "Colisão traseira em baixa velocidade no semáforo."
+- aguardar 1
+- verificar campo "#logradouro" igual "Av. Paulista"
+- verificar habilitado "#btn-proximo-passo4"
+CT-007 Revisão confirmada gera protocolo (REQ-013)
+- abrir /cenario-4-interno.html#sinistro-passo-6
+- marcar "#checkbox-veracidade"
+- marcar "#checkbox-autorizacao"
+- clicar "#btn-enviar-revisao"
+- verificar url contém "#protocolo-gerado"
+- capturar protocolo
+
+Suíte: Acompanhamento do status
+CT-008 Buscar sinistro por protocolo no painel (REQ-020)
+- abrir /cenario-4-interno.html#dashboard
+- preencher "Buscar por protocolo, placa..." com "202412-003"
+- verificar texto "202412-003"
+- verificar texto "Doc. Pendente"
+CT-009 Buscar sinistro pela placa sem hífen (REQ-020, RN-01)
+- tipo: usabilidade
+- abrir /cenario-4-interno.html#dashboard
+- preencher "Buscar por protocolo, placa..." com "GHI9J01"
+- verificar texto "202412-003"
+CT-010 Detalhes mostram o status atual (REQ-021)
+- abrir /cenario-4-interno.html#detalhes-sinistro-1
+- verificar texto "Detalhes do Sinistro"
+- verificar texto "Documentação Pendente"
+
+Suíte: Atendimento e análise (BPM)
+CT-011 Manager vê os tickets ao entrar pelo SSO (REQ-030)
+- abrir /cenario-3-interno-manager.html
+- clicar "Entrar com SSO"
+- clicar "css=#section-auth-sso a:has-text('Entrar')"
+- verificar url contém "#dashboard"
+- verificar texto "202408-006"
+CT-012 Analista atende ticket crítico e responde (REQ-031)
+- abrir /cenario-3-interno-manager.html#dashboard
+- verificar texto "202408-006"
+- clicar "css=#ticketsList .ticket-item >> nth=0 >> button:has-text('Atender')"
+- preencher "#ticketInput" com "Perito agendado para amanhã às 10h. [MASSA PROVIXA]"
+- pressionar "Enter"
+- verificar texto "Perito agendado para amanhã"
+- clicar "css=#ticketModal button:has(span:text('arrow_back'))"
+- clicar "#tabHistorico"
+- verificar texto "202408-006"
+CT-013 Mensagem do atendimento não executa HTML (REQ-032)
+- tipo: segurança
+- abrir /cenario-3-interno-manager.html#dashboard
+- clicar "css=#ticketsList .ticket-item >> nth=0 >> button:has-text('Atender')"
+- testar xss em "#ticketInput"
+- pressionar "Enter"
+- aguardar 1
+- verificar sem xss
+CT-014 Filtro de prioridade crítica mostra todos os críticos (REQ-033)
+- abrir /cenario-3-interno-manager.html#dashboard
+- selecionar "#filtroPrioridade" opção "critico"
+- verificar texto "202408-006"
+- verificar texto "202408-008"

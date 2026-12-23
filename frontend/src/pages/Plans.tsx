@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, fmtDate } from "../api";
-import { Card, Chip, Icon, Modal, Page, Status, useAction, useApp, useCap } from "../ui";
+import { Card, Chip, Icon, Modal, Page, Status, useAction, useApp, useCap, askText } from "../ui";
 import { Clarify } from "./Knowledge";
 
 export function PlansPage({ openGenerate = false }: { openGenerate?: boolean }) {
@@ -16,7 +16,7 @@ export function PlansPage({ openGenerate = false }: { openGenerate?: boolean }) 
   const openGen = () => projectId && panel({ title: "Gerar plano de testes com IA", width: "md", body: <GeneratePlan projectId={projectId} folderId={folder} /> });
   useEffect(() => { if (gen && projectId) { const t = setTimeout(openGen, 0); setGen(false); return () => clearTimeout(t); } }, [gen, projectId]);
   return <Page kicker="Planejar" title="Planos de teste" actions={<>
-    <button className="btn" onClick={async () => { const n = prompt("Nome da pasta"); if (n) { await run(() => api.cap("folders.create", { name: n, parent_id: folder, project_id: projectId }), "Pasta criada"); folders.reload(); } }}>Nova pasta</button>
+    <button className="btn" onClick={async () => { const n = await askText({ title: "Nova pasta de planos", label: "Nome da pasta", ok: "Criar pasta" }); if (n) { await run(() => api.cap("folders.create", { name: n, parent_id: folder, project_id: projectId }), "Pasta criada"); folders.reload(); } }}>Nova pasta</button>
     <button className="btn p" disabled={!projectId} onClick={openGen}><Icon name="spark" />Gerar plano com IA</button></>}>
     <div className="inline">
       <input type="search" placeholder="Buscar por nome…" value={flt.search} onChange={e => setFlt({ ...flt, search: e.target.value })} style={{ flex: "1 1 240px", width: "auto" }} aria-label="Buscar planos" />
@@ -143,19 +143,34 @@ function RunModal({ planId, cases, onClose }: { planId: number; cases: any[]; on
   const [mode, setMode] = useState("hybrid");
   const [sel, setSel] = useState<string[]>([]);
   const [build, setBuild] = useState("");
+  const [input, setInput] = useState("fast");
+  const [other, setOther] = useState(false);
+  const [tu, setTu] = useState(""); const [tp, setTp] = useState("");
+  const tempOk = !other || (tu.trim() && tp);
   return <Modal title="Executar plano" onClose={onClose}>
     <div role="radiogroup" className="stack">{[["script", "Script Python", "Determinístico e rápido. Passos em linguagem natural ficam pendentes."],
       ["agent", "Agente de IA", "Decide os passos na hora. Para processos dinâmicos e vários apps."],
       ["hybrid", "Híbrido", "Script onde há passos estruturados; o agente cobre o resto."]].map(([k, t, d]) =>
         <label key={k} className="card" style={{ padding: 12, display: "flex", gap: 10, cursor: "pointer", borderColor: mode === k ? "var(--accent)" : undefined }}>
           <input type="radio" name="mode" checked={mode === k} onChange={() => setMode(k)} /><span><b>{t}</b><br /><span className="sub">{d}</span></span></label>)}</div>
+    <label className="f">Como preencher os formulários<select value={input} onChange={e => setInput(e.target.value)}>
+      <option value="fast">Direto (mais rápido)</option><option value="human">Como usuário real (mouse e teclado)</option>
+      <option value="both">Os dois, pareados, e comparar (pega máscara, evento de teclado, validação no blur)</option></select></label>
     <label className="f">Build / versão do app (opcional)<input value={build} onChange={e => setBuild(e.target.value)} placeholder="4.2.18" /></label>
+    <label className="check"><input type="checkbox" checked={other} onChange={e => setOther(e.target.checked)} />Usar outro usuário só nesta execução</label>
+    {other && <div className="card" style={{ padding: 12, display: "grid", gap: 8 }}>
+      <div className="sub" style={{ margin: 0 }}>Para validar algo com um perfil diferente do habitual. Usuário e senha ficam só na memória do servidor durante esta
+        execução: não vão para o cofre, banco, logs, prints ou relatórios, e somem quando ela termina. Se o servidor reiniciar no meio, inicie de novo.</div>
+      <div className="grid g2"><label className="f">Usuário<input value={tu} onChange={e => setTu(e.target.value)} autoComplete="off" /></label>
+        <label className="f">Senha<input type="password" value={tp} onChange={e => setTp(e.target.value)} autoComplete="new-password" /></label></div></div>}
     <div className="lbl">Casos (nenhum marcado = todos)</div>
     <div className="stack" style={{ maxHeight: 180, overflow: "auto" }}>{cases.map(c => <label key={c.code} className="inline"><input type="checkbox" checked={sel.includes(c.code)}
       onChange={e => setSel(e.target.checked ? [...sel, c.code] : sel.filter(x => x !== c.code))} />{c.code} · {c.title}</label>)}</div>
-    <button className="btn p" disabled={busy} onClick={async () => {
-      const r = await run(() => api.cap("executions.start", { plan_id: planId, mode, case_codes: sel.length ? sel : null, build_label: build || null }));
-      if (r) location.hash = `#/aovivo`;
+    <button className="btn p" disabled={busy || !tempOk} onClick={async () => {
+      const r: any = await run(() => api.cap("executions.start", { plan_id: planId, mode, case_codes: sel.length ? sel : null, build_label: build || null,
+        input_mode: input, ...(other ? { temp_user: tu.trim(), temp_password: tp } : {}) }));
+      setTp("");
+      if (r) { onClose(); location.hash = `#/execucoes/${r.execution_id}`; }
     }}>Executar agora</button>
   </Modal>;
 }

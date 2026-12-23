@@ -21,9 +21,35 @@ PLAN_SYSTEM = ("Você é um analista de testes. Estruture o plano de testes em J
                "Cubra caminho feliz, validações (campos obrigatórios, formatos, limites) e regras de negócio. Responda só o JSON.")
 
 
+def unique_case_codes(structured: dict) -> dict:
+    """Códigos de caso únicos na versão. O mesmo caso vindo duas vezes (trechos sobrepostos de um documento, fluxo do
+    escopo repetido no texto) entra uma vez só; um código repetido com conteúdo diferente ganha sufixo (-2, -3...)."""
+    seen: dict[str, str] = {}
+    for s in structured.get("suites") or []:
+        keep = []
+        for c in s.get("cases") or []:
+            code = (c.get("code") or "").strip() or f"CT-{len(seen) + 1:03d}"
+            sig = json.dumps([c.get("title"), [st.get("action") if isinstance(st, dict) else st for st in c.get("steps") or []]],
+                             sort_keys=True, default=str)
+            if code in seen:
+                if seen[code] == sig:
+                    continue
+                n = 2
+                while f"{code}-{n}" in seen:
+                    n += 1
+                code = f"{code}-{n}"
+            seen[code] = sig
+            c["code"] = code
+            keep.append(c)
+        s["cases"] = keep
+    structured["suites"] = [s for s in structured.get("suites") or [] if s.get("cases")]
+    return structured
+
+
 async def _insert_version(conn, plan_id: int, structured: dict, *, generated_by: str, user_id: int | None,
                           major: int, minor: int, parent_id: int | None, source_ids: list[int] | None = None,
                           change_summary: dict | None = None) -> int:
+    structured = unique_case_codes(structured)
     content_hash = hashlib.sha256(json.dumps(structured, sort_keys=True, default=str).encode()).digest()
     vid = await conn.fetchval(
         """INSERT INTO plan.versions (plan_id, major, minor, generated_by, source_ids, parent_id, change_summary,
@@ -168,7 +194,8 @@ async def plans_generate(ctx: Ctx, project_id: int, name: str, source_ids: list[
         confidential = await conn.fetchval("SELECT bool_or(confidential) FROM kb.sources WHERE id = ANY($1)", ids) or False
         rules = [r["text"] for r in await conn.fetch("SELECT text FROM plan.acceptance_rules WHERE project_id=$1 AND active", project_id)]
     scope_txt = scope_prompt(sc)
-    scope_flows = scope_plan_text(sc)
+    scope_flows = scope_plan_text(sc, sources_have_cases=any(heuristic.CASE_RX.match(x) and not heuristic.STEP_RX.match(x) and not heuristic.REQ_RX.match(x)
+                                                             for x in text.splitlines()))
     if not text.strip() and not reqs and not scope_flows.strip():
         raise AppError("no_sources", "Nenhuma fonte processada para gerar o plano")
     structured, provider = None, "heuristico"
@@ -193,7 +220,9 @@ async def plans_generate(ctx: Ctx, project_id: int, name: str, source_ids: list[
     if structured is None:
         # sem IA: os fluxos do escopo vêm primeiro (cada área vira suíte), depois o texto das fontes
         structured = heuristic.structure_plan((scope_flows + "\n" + text) if scope_flows else text, reqs)
-    structured = tag_areas(sc, structured)
+    structured = unique_case_codes(tag_areas(sc, structured))
+    if isinstance(structured.get("stats"), dict):
+        structured["stats"]["cases"] = sum(len(s["cases"]) for s in structured["suites"])
     async with transaction() as conn:
         structured = await apply_answers(conn, project_id, structured)
         plan = await conn.fetchrow("SELECT id FROM plan.plans WHERE project_id=$1 AND name=$2", project_id, name)

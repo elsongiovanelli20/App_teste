@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { fmtDate, fmtDur } from "../api";
 import { Card, Icon, Kpi, Page, ProjectCard, Status, appTypeLabel, useApp, useCap } from "../ui";
-import { AddSources, BpmContent, EditProject, GitContent, NewProject } from "./Knowledge";
+import { AddSources, EditProject, GitContent, NewProject } from "./Knowledge";
 import { GeneratePlan, openPlan } from "./Plans";
 import { openExecution } from "./Runs";
 import { MachineEnroll } from "./Admin";
@@ -29,7 +29,7 @@ export function Dashboard() {
   };
 
   return <Page kicker="Início" title="Visão geral" sub="Escolha o projeto para trabalhar. Tudo abaixo, e nos outros menus, passa a valer para ele."
-    actions={can("projects.write") ? <button className="btn p" onClick={() => setNewProj(true)}><Icon name="plus" />Novo projeto</button> : undefined}>
+    actions={can("projects.write") ? <><a className="btn" href="#/assistente/novo"><Icon name="spark" />Testar um app novo (guiado)</a><button className="btn p" onClick={() => setNewProj(true)}><Icon name="plus" />Novo projeto</button></> : undefined}>
     {newProj && <NewProject onClose={() => setNewProj(false)} />}
 
     <section className="pgrid" aria-label="Projetos">
@@ -46,7 +46,7 @@ export function Dashboard() {
       <div className="sechead"><h2><span className="lbl">Projeto ativo</span>{proj.name}</h2>
         <div className="inline">
           <button className="btn" onClick={() => P.sources(proj)}><Icon name="upload" />Fontes</button>
-          {has("bpm") && <button className="btn" onClick={() => panel({ title: "Importar processo BPMN", width: "xl", href: "#/bpm", body: <BpmContent /> })}><Icon name="flow" />BPMN</button>}
+          <a className="btn" href={`#/projetos/${proj.id}`}><Icon name="folder" />Abrir o projeto</a>
           <button className="btn p" onClick={P.gen}><Icon name="spark" />Gerar plano</button></div></div>
       <section className="grid g4">
         <Kpi label="Taxa de sucesso (7 dias)" value={s?.success_rate != null ? `${(s.success_rate * 100).toFixed(1)}%` : "—"} detail={`${s?.cases ?? 0} casos executados`} />

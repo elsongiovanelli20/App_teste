@@ -128,6 +128,12 @@ def structure_plan(plan_text: str, requirements: list[dict]) -> dict:
     current_suite = None
     current_case: DraftCase | None = None
     n = 0
+    # códigos escritos pelo usuário são reservados: a numeração automática (casos sem código) pula esses números
+    reserved = set()
+    for x in plan_text.splitlines():
+        m = None if STEP_RX.match(x) else CASE_RX.match(x.rstrip())
+        if m and m.group(1):
+            reserved.add(m.group(1).upper())
 
     def new_suite(name: str):
         nonlocal current_suite
@@ -149,8 +155,14 @@ def structure_plan(plan_text: str, requirements: list[dict]) -> dict:
         if cm and not STEP_RX.match(line):
             if current_suite is None:
                 new_suite("Geral")
-            n += 1
-            code = cm.group(1).upper() if cm.group(1) else f"CT-{n:03d}"
+            if cm.group(1):
+                code = cm.group(1).upper()
+            else:
+                n += 1
+                while f"CT-{n:03d}" in reserved:
+                    n += 1
+                code = f"CT-{n:03d}"
+                reserved.add(code)
             title = cm.group(2).strip()
             current_case = DraftCase(code=code, title=title)
             current_case.requirement_codes = [c.upper() for c in re.findall(r"\b(?:REQ|RN|AC|RF)-\d+\b", title, re.I)]
@@ -186,6 +198,9 @@ def structure_plan(plan_text: str, requirements: list[dict]) -> dict:
         new_suite("Cobertura de requisitos")
         for r in pending:
             n += 1
+            while f"CT-{n:03d}" in reserved:
+                n += 1
+            reserved.add(f"CT-{n:03d}")
             current_suite["cases"].append(DraftCase(code=f"CT-{n:03d}", title=f"{r['code']} · {r['text'][:120]}",
                                                     requirement_codes=[r["code"]], exec_mode="agent",
                                                     expected=r["text"]))

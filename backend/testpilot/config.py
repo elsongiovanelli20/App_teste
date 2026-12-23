@@ -9,6 +9,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 def default_data_dir() -> Path:
+    if os.environ.get("TP_DATA_DIR"):       # instalação por usuário (sem admin) aponta para a pasta do perfil
+        return Path(os.environ["TP_DATA_DIR"])
     if os.name == "nt":
         base = Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData"))
         # instalações anteriores (TestPilot AI 1.0, Orqion Qortex 1.1-1.3) continuam usando a pasta delas

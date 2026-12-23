@@ -3,29 +3,32 @@ import { api, ApiError, session, setHandlers } from "./api";
 import { AppCtx, Drawer, Icon, IconName, License, Logo, Me, PanelSpec, ProjectSelect, Toasts, ToastT, useApp, useCap } from "./ui";
 import { Activation, FirstAdmin, Locked, Login, MfaEnroll } from "./pages/Access";
 import { Dashboard } from "./pages/Dashboard";
-import { Sources, GitPage, MappingPage, BpmPage } from "./pages/Knowledge";
+import { Sources, GitPage, MappingPage } from "./pages/Knowledge";
+import { ProjectsPage, ProjectWorkspace } from "./pages/Projects";
+import { AssistantPage } from "./pages/Assistant";
+import { AnalyticsPage } from "./pages/Analytics";
+import { EvidencePage } from "./pages/Evidence";
+import { ExecutionView } from "./pages/Run";
 import { PlansPage, PlanDetail, CodePage } from "./pages/Plans";
-import { ExecutionsPage, ExecutionDetail, LivePage, AgentsPage } from "./pages/Runs";
+import { ExecutionsPage, LivePage, AgentsPage } from "./pages/Runs";
 import { VerdictsPage, GatesPage } from "./pages/Acceptance";
 import { SchedulesPage } from "./pages/Schedules";
-import { ConfigPage, ObservabilityPage } from "./pages/Admin";
+import { ConfigPage } from "./pages/Admin";
 import { ReportsPage } from "./pages/Reports";
 import { AccountPage } from "./pages/Account";
 import { TriagePage } from "./pages/Triage";
 
-export const VERSION = "1.3.1";
+export const VERSION = "1.4.0";
 
 // Menu agrupado pelo momento de uso: preparar → planejar → executar → avaliar; a administração fica num item só (com abas).
 type NavItem = [string, string, IconName, string?, string?];   // rota, rótulo, ícone, módulo de licença, permissão
 const NAV: { sec: string; items: NavItem[]; admin?: boolean }[] = [
-  { sec: "Início", items: [["", "Visão geral", "home"]] },
-  { sec: "Preparar", items: [["fontes", "Fontes de conhecimento", "folder"], ["mapa", "Mapeamento de telas", "map"],
-    ["git", "Código-fonte (Git)", "git", "code_analysis"], ["bpm", "Processos (BPM)", "flow", "bpm"]] },
-  { sec: "Planejar", items: [["planos", "Planos de teste", "plan"], ["agenda", "Agendamentos", "calendar", "scheduler"]] },
+  { sec: "Início", items: [["", "Visão geral", "home"], ["assistente", "Assistente", "chat"]] },
+  { sec: "Projetos", items: [["projetos", "Apps em teste", "folder"], ["planos", "Planos de teste", "plan"], ["agenda", "Agendamentos", "calendar", "scheduler"]] },
   { sec: "Executar", items: [["execucoes", "Execuções", "play"], ["aovivo", "Monitor ao vivo", "pulse", "observability"],
     ["agentes", "Agentes e aprovações", "bot", "agents"]] },
-  { sec: "Avaliar e entregar", items: [["triagem", "Triagem de falhas", "flow"], ["parecer", "Parecer da IA", "spark"], ["entrega", "Validação de entrega", "shield", "quality_gate"],
-    ["relatorios", "Relatórios e exportação", "download"], ["obs", "Observabilidade", "chart", "observability"]] },
+  { sec: "Resultados", items: [["evidencias", "Evidências", "evidence"], ["analises", "Análises e painéis", "analytics"], ["triagem", "Triagem de falhas", "flow"],
+    ["parecer", "Parecer da IA", "spark"], ["entrega", "Validação de entrega", "shield", "quality_gate"], ["relatorios", "Relatórios e exportação", "download"]] },
   { sec: "Administração", admin: true, items: [["config", "Configurações", "gear"]] },
 ];
 const CONFIG_SUB: [string, string, IconName][] = [["config/geral", "Geral e diretórios", "gear"], ["config/ia", "Motor de IA", "cpu"], ["config/maquinas", "Máquinas de execução", "server"],
@@ -138,13 +141,17 @@ export default function App() {
   const route = (() => {
     switch (page) {
       case "": return <Dashboard />;
+      case "projetos": return param ? <ProjectWorkspace id={Number(rest[0])} tab={rest[1] ?? "resumo"} /> : <ProjectsPage />;
+      case "assistente": return <AssistantPage mode={param} />;
+      case "analises": return <AnalyticsPage section={param} />;
+      case "evidencias": return <EvidencePage id={param ? Number(param) : undefined} />;
       case "fontes": return <Sources />;
       case "git": return <GitPage />;
       case "mapa": return <MappingPage />;
-      case "bpm": return <BpmPage />;
+      case "bpm": return <ProjectsPage />;
       case "planos": return param === "gerar" ? <PlansPage openGenerate /> : param ? <PlanDetail id={Number(param)} /> : <PlansPage />;
       case "codigo": return <CodePage versionId={Number(param)} />;
-      case "execucoes": return param ? <ExecutionDetail id={Number(param)} /> : <ExecutionsPage />;
+      case "execucoes": return param ? <ExecutionView id={Number(param)} /> : <ExecutionsPage />;
       case "aovivo": return <LivePage />;
       case "agentes": return <AgentsPage />;
       case "agenda": return <SchedulesPage />;
@@ -153,7 +160,7 @@ export default function App() {
       case "parecer": return <VerdictsPage executionId={param ? Number(param) : null} />;
       case "relatorios": return <ReportsPage />;
       case "config": return <ConfigPage section={param || "geral"} />;
-      case "obs": return <ObservabilityPage />;
+      case "obs": return <AnalyticsPage section="operacao" />;
       case "usuarios": return <ConfigPage section="usuarios" />;
       case "licenca": return <ConfigPage section="licenca" />;
       case "conta": return <AccountPage />;
@@ -203,7 +210,8 @@ export default function App() {
       <main className="content" id="conteudo">{route}</main>
     </div>
     {palette && <Palette onClose={() => setPalette(false)} items={ALL_ITEMS.filter(visible)} projects={projects} setProject={setProjectId}
-      extra={[{ label: "Minha conta e segurança", route: "conta", icon: "user" as IconName }, { label: "Gerar novo plano de teste", route: "planos/gerar", icon: "spark" as IconName }]}
+      extra={[{ label: "Testar um app novo (assistente guiado)", route: "assistente/novo", icon: "plus" as IconName }, { label: "Minha conta e segurança", route: "conta", icon: "user" as IconName },
+        { label: "Gerar novo plano de teste", route: "planos/gerar", icon: "spark" as IconName }, { label: "Uso da IA e economia de tokens", route: "analises/ia", icon: "cpu" as IconName }]}
       onTheme={cycleTheme} onLogout={logout} />}
     {panelSpec && <Drawer spec={panelSpec} onClose={() => setPanel(null)} />}
     {toastEl}

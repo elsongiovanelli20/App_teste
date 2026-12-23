@@ -72,3 +72,25 @@ export async function downloadExport(params: Record<string, string | number | nu
   const url = URL.createObjectURL(await r.blob());
   const a = document.createElement("a"); a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
+
+// Busca protegida → URL local (blob). Usada pelo visualizador interno (iframe/img/video) e pelos downloads.
+export async function protectedBlob(url: string): Promise<{ url: string; type: string; name: string }> {
+  const r = await fetch(url, { headers: { Authorization: `Bearer ${session.access}` } });
+  if (!r.ok) { const e = await r.json().catch(() => ({})); throw { status: r.status, message: e.message ?? "Arquivo indisponível" }; }
+  const name = decodeURIComponent((r.headers.get("content-disposition") ?? "").match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/)?.[1] ?? url.split("/").pop() ?? "arquivo");
+  const blob = await r.blob();
+  return { url: URL.createObjectURL(blob), type: blob.type, name };
+}
+export async function downloadProtected(url: string, fallbackName?: string) {
+  const b = await protectedBlob(url);
+  const a = document.createElement("a"); a.href = b.url; a.download = fallbackName ?? b.name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(b.url), 10000);
+}
+export const previewUrl = (path: string) => `/api/files/preview?path=${encodeURIComponent(path)}`;
+export const downloadUrl = (path: string) => `/api/files?path=${encodeURIComponent(path)}&download=1`;
+export function fmtBytes(n?: number | null) {
+  if (n == null) return "—";
+  const u = ["B", "KB", "MB", "GB"]; let i = 0; let v = n;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return `${v.toFixed(v < 10 && i ? 1 : 0)} ${u[i]}`;
+}
