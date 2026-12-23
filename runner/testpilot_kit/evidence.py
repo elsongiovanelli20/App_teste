@@ -309,6 +309,8 @@ class Recorder:
         self.screens: dict[str, dict] = {}          # tela → campos/botões/títulos vistos
         self.ux: dict[str, dict] = {}               # tela → nota e achados de usabilidade
         self._layout_runs = 0
+        self.captured: dict[str, str] = {}          # identificadores lidos na tela (massa para validação humana)
+        self.captured_url: str | None = None
         self.layout_count = 0                       # ocorrências de layout quebrado (texto cortado/sobreposto, grade...)
         self.ux_on = _flag("TP_UX")
         self._marks = (0, 0)
@@ -713,6 +715,10 @@ class Recorder:
             p = self.dir / "desempenho.json"
             p.write_text(json.dumps(self.perf, ensure_ascii=False, indent=1), encoding="utf-8")
             out.append(("perf", p))
+        if self.captured:
+            p = self.dir / "massa.json"
+            p.write_text(json.dumps({"captured": self.captured, "url": self.captured_url}, ensure_ascii=False, indent=1), encoding="utf-8")
+            out.append(("json", p))
         if self.ux:
             p = self.dir / "ux.json"
             p.write_text(json.dumps(self.ux, ensure_ascii=False, indent=1), encoding="utf-8")

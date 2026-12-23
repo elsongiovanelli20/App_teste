@@ -60,3 +60,8 @@ INSERT INTO core.settings (key, value) VALUES ('ai_guard', '{"max_calls_per_minu
   "max_same_prompt": 3, "same_prompt_window_min": 10, "breaker_failures": 5, "breaker_pause_min": 5,
   "prices_per_mtok_usd": {"gpt-4o-mini": [0.15, 0.6], "gpt-4o": [2.5, 10], "gpt-4.1-mini": [0.4, 1.6], "gpt-5-mini": [0.25, 2],
                           "claude-haiku": [1, 5], "claude-sonnet": [3, 15]}}') ON CONFLICT (key) DO NOTHING;
+
+-- ===== Massa para validação humana (UAT) =====
+ALTER TABLE run.jobs DROP CONSTRAINT IF EXISTS jobs_kind_check;
+ALTER TABLE run.jobs ADD CONSTRAINT jobs_kind_check CHECK (kind IN ('case_run','agent_session','ingest_source','map_app','analyze_repo',
+  'generate_plan','generate_code','verdict','report','bpm_sync','maintenance','notify','generate_docs','code_review','uat_seed'));

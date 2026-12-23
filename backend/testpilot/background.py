@@ -43,8 +43,15 @@ async def run_job(job: dict) -> None:
             await write_consolidated(p["execution_id"])
         except Exception:  # noqa: BLE001
             log.exception("relatório consolidado falhou na execução %s", p["execution_id"])
+        try:   # massa para validação humana automática (opção do projeto, desligada por padrão)
+            await _auto_uat(p["execution_id"])
+        except Exception:  # noqa: BLE001
+            log.exception("massa de validação falhou na execução %s", p["execution_id"])
         await _gate_after_execution(p["execution_id"])
         await _notify_execution(p["execution_id"])
+    elif kind == "uat_seed":
+        from testpilot.services.uat import after_seed_job
+        await after_seed_job(p)
     elif kind == "notify":
         from testpilot.services.notify import deliver
         await deliver(p["delivery_id"], p["message"])
@@ -67,6 +74,24 @@ async def run_job(job: dict) -> None:
         await run_review(p["review_id"])
     else:
         raise ValueError(f"Trabalho desconhecido: {kind}")
+
+
+async def _auto_uat(execution_id: int) -> None:
+    from testpilot.core.capability import Ctx
+    from testpilot.db.pool import connection
+    from testpilot.security.auth import SYSTEM
+    from testpilot.services import uat
+    async with connection() as conn:
+        cfg = await conn.fetchval("""SELECT p.profile->'uat' FROM run.executions e JOIN core.projects p ON p.id=e.project_id
+                                     WHERE e.id=$1""", execution_id) or {}
+        if not cfg.get("auto"):
+            return
+        g = await uat.gate(conn, execution_id)
+    if g["ok"]:
+        await uat.prepare(Ctx(principal=SYSTEM), execution_id, records=int(cfg.get("records") or 3),
+                          input_mode=cfg.get("input_mode") or "human")
+    else:
+        log.info("massa de validação não gerada para a execução %s: %s", execution_id, "; ".join(g["blockers"]))
 
 
 async def write_consolidated(execution_id: int) -> None:

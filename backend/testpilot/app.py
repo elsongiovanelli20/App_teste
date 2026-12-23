@@ -354,9 +354,7 @@ def create_app(*, start_background: bool = True) -> FastAPI:
         data = await _read_limited(file, MAX_UPLOAD_BYTES)
         return jsonable(await add_source_bytes(ctx, project_id, Path(file.filename or "arquivo").name, data, kind, None, confidential))
 
-    @app.get("/api/files")
-    async def get_file(path: str, p: Principal = Depends(current_principal)):
-        """Evidências e relatórios — só dentro do diretório raiz."""
+    async def _allowed_file(path: str, p: Principal) -> Path:
         from testpilot.services.admin import root_dir
         license_manager.ensure_active()
         Ctx(principal=p).require("executions.read")
@@ -366,12 +364,65 @@ def create_app(*, start_background: bool = True) -> FastAPI:
             raise Forbidden("path_denied", "Arquivo fora do diretório raiz")
         if not await _scope_allows_path(p, root, f):
             raise Forbidden("project_denied", "Sem acesso a este projeto")
+        return f
+
+    @app.get("/api/files")
+    async def get_file(path: str, download: bool = False, p: Principal = Depends(current_principal)):
+        """Evidências e relatórios — só dentro do diretório raiz. download=1 força o download."""
+        f = await _allowed_file(path, p)
         resp = FileResponse(f)
         # HTML/SVG vindos dos apps testados nunca rodam script na origem do Provixa
         resp.headers["Content-Security-Policy"] = SANDBOX_CSP
-        if f.suffix.lower() in (".html", ".htm", ".svg", ".xml", ".xhtml"):
+        if download or f.suffix.lower() in (".html", ".htm", ".svg", ".xml", ".xhtml"):
             resp.headers["Content-Disposition"] = f'attachment; filename="{f.name}"'
         return resp
+
+    @app.get("/api/files/preview")
+    async def preview_file(path: str, p: Principal = Depends(current_principal)):
+        """Visualizador interno: imagem/vídeo/PDF como estão; Word, Excel, CSV, JSON, texto e HTML capturado viram página sem scripts."""
+        from testpilot.services.files_view import PREVIEW_CSP, preview
+        f = await _allowed_file(path, p)
+        mode, html = preview(f)
+        if mode == "inline":
+            resp = FileResponse(f)
+            resp.headers["Content-Disposition"] = f'inline; filename="{f.name}"'
+            # PDF precisa do visualizador do navegador (sem "sandbox"); demais binários seguem isolados
+            resp.headers["Content-Security-Policy"] = "default-src 'none'; object-src 'self'" if f.suffix.lower() == ".pdf" else SANDBOX_CSP
+            return resp
+        csp = SANDBOX_CSP if f.suffix.lower() in (".html", ".htm") else PREVIEW_CSP
+        return HTMLResponse(html, headers={"Content-Security-Policy": csp, "X-Frame-Options": "SAMEORIGIN"})
+
+    @app.get("/api/executions/{execution_id}/package.zip")
+    async def execution_package(execution_id: int, videos: bool = True, traces: bool = True, p: Principal = Depends(current_principal)):
+        """Zip da rodada inteira: relatórios, roteiro de validação, código Python e uma pasta por caso com todas as evidências."""
+        from starlette.background import BackgroundTask
+        from testpilot.services.audit import record
+        from testpilot.services.files_view import execution_package as build
+        license_manager.ensure_active()
+        ctx = Ctx(principal=p)
+        ctx.require("executions.read")
+        async with connection() as conn:
+            pid = await conn.fetchval("SELECT project_id FROM run.executions WHERE id=$1", execution_id)
+        if pid is None:
+            raise AppError("execution_not_found", "Execução não encontrada", status=404)
+        ctx.require_project(pid)
+        tmp, name = await build(execution_id, p.display, videos=videos, traces=traces)
+        await record(ctx, action="execution.package", target_kind="execution", target_id=str(execution_id))
+        return FileResponse(tmp, media_type="application/zip", filename=name, background=BackgroundTask(tmp.unlink, missing_ok=True))
+
+    @app.get("/api/uat/{execution_id}/roteiro.html", response_class=HTMLResponse)
+    async def uat_roteiro(execution_id: int, p: Principal = Depends(current_principal)):
+        from testpilot.services.uat import manifest, render_manifest
+        license_manager.ensure_active()
+        ctx = Ctx(principal=p)
+        ctx.require("executions.read")
+        async with connection() as conn:
+            pid = await conn.fetchval("SELECT project_id FROM run.executions WHERE id=$1", execution_id)
+            if pid is None:
+                raise AppError("execution_not_found", "Execução não encontrada", status=404)
+            ctx.require_project(pid)
+            m = await manifest(conn, execution_id)
+        return HTMLResponse(render_manifest(m), headers={"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"})
 
     # ---------- runners ----------
     async def runner(x_runner_token: str | None = Header(default=None)) -> dict:

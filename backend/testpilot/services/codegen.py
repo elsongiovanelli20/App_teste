@@ -73,6 +73,7 @@ def render_case(case: dict, plan_name: str, label: str) -> str:
                 "expect_no_xss": lambda: "tp.expect_no_xss()",
                 "probe_auth": lambda: f"tp.probe_auth({_py(a[0])})",
                 "probe_upload": lambda: f"tp.probe_upload({_py(a[1])}, {_py(a[0])})",
+                "capture": lambda: f"tp.capture_id({_py(a[0]) if a and a[0] else ''})",
             }[p["kind"]]()
         lines.append(f"    with tp.step({n}, {label_txt}):")
         lines.append(f"        {call}")

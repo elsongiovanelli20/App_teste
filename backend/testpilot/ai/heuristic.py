@@ -58,6 +58,7 @@ ACTION_RX = [
     ("probe_xss", re.compile(r'^testar\s+xss\s+(?:em|no campo)\s+"([^"]+)"$', re.I)),
     ("expect_no_xss", re.compile(r'^verificar\s+sem\s+xss$', re.I)),
     ("probe_auth", re.compile(r'^testar\s+acesso\s+sem\s+login\s+(?:a|em|na rota)?\s*"([^"]+)"$', re.I)),
+    ("capture", re.compile(r'^capturar\s+(?:identificador|protocolo|n[uú]mero)(?:\s+"([^"]+)")?$', re.I)),
     ("probe_upload", re.compile(r'^testar\s+upload\s+proibido\s+"([^"]+)"\s+(?:em|no campo)\s+"([^"]+)"$', re.I)),
 ]
 

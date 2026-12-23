@@ -845,6 +845,40 @@ class TP:
     def wait(self, seconds: float) -> None:
         time.sleep(seconds)
 
+    CAPTURE_RX = [
+        r"(protocolo|n[uú]mero do sinistro|sinistro|registro|ticket|chamado|pedido|solicita[cç][aã]o|processo|aviso)\s*(?:n[ºo°.]*)?\s*[:#nº°-]?\s*([A-Z]{0,6}[-/]?\d[\d./-]{3,}[A-Z0-9]*)",
+        r"\b([A-Z]{2,6}-\d{4,}(?:-\d+)?)\b",
+    ]
+
+    def capture_id(self, label: str | None = None) -> str | None:
+        """Lê na tela o identificador criado (protocolo, nº do sinistro...) e guarda para o roteiro da validação humana.
+        Não falha se não achar: a pessoa localiza o registro pelos dados."""
+        try:
+            text = self.page.inner_text("body", timeout=5000)
+        except Exception:  # noqa: BLE001
+            text = ""
+        found = None
+        if label:
+            m = re.search(re.escape(label) + r"\s*[:#nº°-]?\s*([A-Z0-9][\w./-]{3,})", text, re.I)
+            if m:
+                found = (label, m.group(1))
+        if not found:
+            for rx in self.CAPTURE_RX:
+                m = re.search(rx, text, re.I)
+                if m:
+                    found = (m.group(1).strip().capitalize(), m.group(2)) if m.lastindex and m.lastindex >= 2 else ("Identificador", m.group(1))
+                    break
+        try:
+            self.rec.captured_url = self.page.url
+        except Exception:  # noqa: BLE001
+            pass
+        if found:
+            self.rec.captured[found[0]] = found[1].rstrip(".-/")
+            self.rec.note(f"Identificador capturado: {found[0]} {found[1]}")
+            return found[1]
+        self.rec.note("Nenhum identificador encontrado na tela final")
+        return None
+
     def note_expected(self, text: str) -> None:
         self._expected = text
 
