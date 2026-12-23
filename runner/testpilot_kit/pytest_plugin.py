@@ -9,7 +9,15 @@ from testpilot_kit import TP, AgentRequired
 
 
 def pytest_configure(config):
-    config.addinivalue_line("markers", "tp_case(code, title, reqs): caso do plano Orqion Provixa")
+    # o teste roda em outro processo: herda proxy/bundle pelo ambiente; a confiança no Windows é refeita aqui
+    import os
+    if os.environ.get("TP_SYSTEM_TRUST", "1") not in ("0", "false"):
+        try:
+            import truststore
+            truststore.inject_into_ssl()
+        except Exception:  # noqa: BLE001
+            pass
+    config.addinivalue_line("markers", "tp_case(code, title, reqs): caso do plano Provixa.IA")
 
 
 @pytest.fixture

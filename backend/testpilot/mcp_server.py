@@ -16,7 +16,7 @@ from testpilot.core.capability import REGISTRY, Capability, Ctx, invoke
 from testpilot.core.errors import AppError
 
 INSTRUCTIONS = (
-    "Orqion Provixa: testes de sistemas com IA (on-premise). Fluxo típico: projects_list → sources_add_text/sources_upload → "
+    "Provixa.IA: testes de sistemas com IA (on-premise). Fluxo típico: projects_list → sources_add_text/sources_upload → "
     "plans_generate → plans_get → plans_approve → code_generate → executions_start → executions_live/executions_get → "
     "verdicts_list/verdicts_contest → gates_evaluate. Agenda: schedules_suggest/schedules_list/schedules_update. "
     "Todas as ferramentas exigem token de API e respeitam a licença e as permissões do usuário do token."
@@ -58,7 +58,7 @@ def _required(cap: Capability, name: str) -> bool:
 def build_mcp() -> MCPServer:
     from testpilot import services  # noqa: F401
 
-    mcp = MCPServer(name="testpilot", title="Orqion Provixa", instructions=INSTRUCTIONS, version="1.3.1")
+    mcp = MCPServer(name="testpilot", title="Provixa.IA", instructions=INSTRUCTIONS, version="1.3.1")
     for cap in REGISTRY.values():
         mcp.add_tool(_tool_for(cap), name=cap.name.replace(".", "_"), description=cap.description,
                      structured_output=False)

@@ -208,9 +208,14 @@ async def projects_list(ctx: Ctx, include_archived: bool = False) -> list[dict]:
     scope = ctx.principal.project_scope
     async with connection() as conn:
         return rows(await conn.fetch(
-            """SELECT p.id, p.key, p.name, p.app_type, p.max_machines, p.archived_at,
+            """SELECT p.id, p.key, p.name, p.description, p.app_type, p.max_machines, p.archived_at, p.scope_mode,
                       (SELECT count(*) FROM plan.plans pl WHERE pl.project_id=p.id) plans,
-                      (SELECT max(queued_at) FROM run.executions e WHERE e.project_id=p.id) last_execution_at
+                      (SELECT count(*) FROM kb.sources s WHERE s.project_id=p.id) sources,
+                      (SELECT count(*) FROM core.scope_areas a WHERE a.project_id=p.id AND a.included) areas,
+                      (SELECT base_url FROM core.environments en WHERE en.project_id=p.id ORDER BY en.id LIMIT 1) base_url,
+                      (SELECT max(queued_at) FROM run.executions e WHERE e.project_id=p.id) last_execution_at,
+                      (SELECT json_build_object('code', e.code, 'status', e.status, 'summary', e.summary) FROM run.executions e
+                        WHERE e.project_id=p.id ORDER BY e.queued_at DESC LIMIT 1) last_execution
                FROM core.projects p
                WHERE ($1 OR p.archived_at IS NULL) AND ($2::bigint[] IS NULL OR p.id = ANY($2))
                ORDER BY p.name""", include_archived, list(scope) if scope is not None else None))
@@ -295,6 +300,32 @@ async def environments_upsert(ctx: Ctx, project_id: int, name: str, kind: str = 
                    executable=EXCLUDED.executable, credential_secret_id=COALESCE(EXCLUDED.credential_secret_id, core.environments.credential_secret_id),
                    write_lock=EXCLUDED.write_lock, bypass=CASE WHEN EXCLUDED.bypass = '{}' THEN core.environments.bypass ELSE EXCLUDED.bypass END
                RETURNING id, name, kind, base_url, bypass""", project_id, name, kind, base_url, executable, sid, write_lock, bypass))
+
+
+@capability("environments.set_credential", permission="projects.write", mutates=True)
+async def environments_set_credential(ctx: Ctx, environment_id: int, user: str, password: str) -> dict:
+    """Grava usuário e senha de acesso ao app sob teste no cofre (só este ambiente). Nos passos do plano use
+    {{usuario}} e {{senha}}: o runner recebe o valor só durante o trabalho e ele nunca aparece no plano, código, logs ou trace."""
+    import json as _json
+    if not user.strip() or not password:
+        raise AppError("credential_required", "Informe usuário e senha")
+    async with connection() as conn:
+        env = await conn.fetchrow("SELECT id, project_id FROM core.environments WHERE id=$1", environment_id)
+        if not env:
+            raise NotFound("environment_not_found", "Ambiente não encontrado")
+        ctx.require_project(env["project_id"])
+        ref = f"cofre://projeto/{env['project_id']}/ambiente/{environment_id}/credencial"
+        nonce, ct = vault.encrypt(_json.dumps({"usuario": user.strip(), "senha": password}).encode(), aad=ref.encode())
+        async with conn.transaction():
+            sid = await conn.fetchval("""INSERT INTO sec.secrets (ref, kind, nonce, ciphertext, created_by) VALUES ($1,'credential',$2,$3,$4)
+                                         ON CONFLICT (ref) DO UPDATE SET nonce=EXCLUDED.nonce, ciphertext=EXCLUDED.ciphertext, rotated_at=now()
+                                         RETURNING id""", ref, nonce, ct, ctx.principal.user_id)
+            await conn.execute("UPDATE core.environments SET credential_secret_id=$2 WHERE id=$1", environment_id, sid)
+    from testpilot.services.audit import record as _record
+    await _record(ctx, action="environment.credential_set", target_kind="environment", target_id=str(environment_id),
+                  project_id=env["project_id"])
+    masked = user.strip()[:3] + "•••" + (user.strip()[user.strip().find("@"):] if "@" in user else "")
+    return {"ok": True, "user_hint": masked}
 
 
 @capability("folders.list", permission="plans.read")

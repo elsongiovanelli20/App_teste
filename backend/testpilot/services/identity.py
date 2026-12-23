@@ -16,6 +16,7 @@ from testpilot.security.auth import (Principal, burn_password_check, decode_acce
 
 # Com MFA obrigatório pela política e ainda não configurado, a sessão só pode chamar estas funções
 MFA_ENROLL_ALLOWED = {"auth.me", "auth.mfa_setup", "auth.mfa_enable", "license.status"}
+PASSWORD_CHANGE_ALLOWED = {"auth.me", "auth.change_password", "license.status"}
 MAX_MFA_FAILURES = 5
 from testpilot.services.audit import record
 
@@ -104,6 +105,8 @@ async def login(email: str, password: str, ip: str | None, user_agent: str | Non
             await conn.execute("INSERT INTO audit.events (actor_kind, actor_id, action, ip, details) VALUES "
                                "('user',$1,'auth.login_failed',$2::inet,$3)", str(u["id"]), ip, {"locked": bool(locked)})
             fail = Unauthorized("invalid_credentials", "Usuário ou senha inválidos")
+        elif await _sso_blocks_local(conn, u["id"]):
+            fail = Unauthorized("sso_required", "Este acesso é pelo SSO da empresa: use o botão de SSO")
         else:
             mfa_required = bool(u["mfa_enabled"])
             refresh = new_opaque_token("tpr")
@@ -119,7 +122,19 @@ async def login(email: str, password: str, ip: str | None, user_agent: str | Non
     return {"access_token": issue_access_token(s.jwt_secret, user_id=u["id"], session_id=str(sid),
                                                mfa=not mfa_required, minutes=s.access_token_minutes),
             "refresh_token": refresh, "mfa_required": mfa_required,
-            "mfa_setup_required": bool(pol.get("mfa_required")) and not u["mfa_enabled"]}
+            "mfa_setup_required": bool(pol.get("mfa_required")) and not u["mfa_enabled"],
+            "password_change_required": bool(u["must_change_password"])}
+
+
+async def _sso_blocks_local(conn, user_id: int) -> bool:
+    """Com SSO ligado e senha local restrita, só administradores entram com senha (acesso de emergência)."""
+    cfg = await conn.fetchval("SELECT value FROM core.settings WHERE key='sso'") or {}
+    if not cfg.get("enabled") or cfg.get("local_login", "all") == "all":
+        return False
+    if cfg.get("local_login") == "off":
+        return True
+    return not await conn.fetchval("SELECT EXISTS (SELECT 1 FROM sec.user_roles WHERE user_id=$1 AND role_id=1 AND project_id IS NULL)",
+                                   user_id)
 
 
 async def _accept_totp(conn, user_id: int, secret_enc: bytes | None, code: str) -> bool:
@@ -189,7 +204,7 @@ async def principal_from_access(token: str, ip: str | None) -> Principal:
         raise Unauthorized("invalid_token", "Token inválido ou expirado") from e
     async with connection() as conn:
         u = await conn.fetchrow(
-            """SELECT u.id, u.display_name, u.status, u.mfa_enabled, s.revoked_at, s.expires_at FROM sec.users u
+            """SELECT u.id, u.display_name, u.status, u.mfa_enabled, u.must_change_password, u.auth_provider, s.revoked_at, s.expires_at FROM sec.users u
                JOIN sec.sessions s ON s.id = $2::uuid AND s.user_id = u.id WHERE u.id = $1""",
             int(claims["sub"]), claims["sid"])
         if not u or u["status"] != "active" or u["revoked_at"] or u["expires_at"] < datetime.now(timezone.utc):
@@ -199,8 +214,10 @@ async def principal_from_access(token: str, ip: str | None) -> Principal:
         perms, scope = await _permissions(conn, u["id"])
     if not claims.get("mfa"):
         perms = frozenset({"auth.mfa_pending"})
-    elif pol.get("mfa_required") and not u["mfa_enabled"]:
-        perms = frozenset({"auth.mfa_enroll"})   # política exige MFA: só pode configurá-lo
+    elif u["must_change_password"]:
+        perms = frozenset({"auth.password_change"})   # senha temporária: só pode trocá-la
+    elif pol.get("mfa_required") and not u["mfa_enabled"] and u["auth_provider"] != "oidc":
+        perms = frozenset({"auth.mfa_enroll"})   # política exige MFA: só pode configurá-lo (no SSO, o provedor cuida)
     return Principal(kind="user", user_id=u["id"], display=u["display_name"], permissions=perms,
                      project_scope=scope, session_id=claims["sid"], ip=ip)
 
@@ -299,7 +316,7 @@ async def change_password(ctx: Ctx, current_password: str, new_password: str) ->
                                      email=u["email"], name=u["display_name"])
         if problems:
             raise AppError("weak_password", "Senha fraca: " + ", ".join(problems))
-        await conn.execute("UPDATE sec.users SET password_hash=$2, password_changed_at=now() WHERE id=$1",
+        await conn.execute("UPDATE sec.users SET password_hash=$2, password_changed_at=now(), must_change_password=false WHERE id=$1",
                            ctx.principal.user_id, hash_password(new_password))
         await conn.execute("UPDATE sec.sessions SET revoked_at=now() WHERE user_id=$1 AND id<>$2::uuid AND revoked_at IS NULL",
                            ctx.principal.user_id, ctx.principal.session_id)
@@ -340,7 +357,8 @@ async def users_list(ctx: Ctx) -> list[dict]:
     """Lista usuários com perfis, MFA e último acesso."""
     async with connection() as conn:
         return rows(await conn.fetch(
-            """SELECT u.id, u.email, u.display_name, u.department, u.auth_provider, u.mfa_enabled, u.status,
+            """SELECT u.id, u.email, u.display_name, u.department, u.auth_provider, u.mfa_enabled, u.status, u.must_change_password,
+                      u.external_id IS NOT NULL sso_linked, u.created_at,
                       u.last_login_at, coalesce(array_agg(r.code) FILTER (WHERE r.code IS NOT NULL), '{}') roles
                FROM sec.users u LEFT JOIN sec.user_roles ur ON ur.user_id=u.id LEFT JOIN sec.roles r ON r.id=ur.role_id
                GROUP BY u.id ORDER BY u.display_name"""))
@@ -348,8 +366,13 @@ async def users_list(ctx: Ctx) -> list[dict]:
 
 @capability("users.create", permission="users.manage", mutates=True)
 async def users_create(ctx: Ctx, email: str, display_name: str, roles: list[str], password: str | None = None,
-                       auth_provider: str = "local", department: str | None = None) -> dict:
-    """Cria usuário. Respeita o limite max_users da licença."""
+                       auth_provider: str = "local", department: str | None = None, generate_password: bool = False) -> dict:
+    """Cria usuário. Respeita o limite max_users da licença. generate_password: o Provixa.IA cria uma senha
+    temporária (devolvida só agora) e exige a troca no primeiro acesso."""
+    temp = None
+    if generate_password and auth_provider == "local":
+        from testpilot.services.sso import generate_password as _gen
+        password = temp = _gen()
     from testpilot.licensing.manager import license_manager
     async with transaction() as conn:
         count = await conn.fetchval("SELECT count(*) FROM sec.users WHERE status <> 'disabled'")
@@ -365,14 +388,15 @@ async def users_create(ctx: Ctx, email: str, display_name: str, roles: list[str]
                 raise AppError("weak_password", "Senha fraca: " + ", ".join(problems))
             pwh = hash_password(password)
         try:
-            uid = await conn.fetchval("INSERT INTO sec.users (email, display_name, password_hash, auth_provider, department)"
-                                      " VALUES ($1,$2,$3,$4,$5) RETURNING id", email, display_name, pwh, auth_provider, department)
+            uid = await conn.fetchval("INSERT INTO sec.users (email, display_name, password_hash, auth_provider, department, "
+                                      "must_change_password, invited_by) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id",
+                                      email, display_name, pwh, auth_provider, department, temp is not None, ctx.principal.user_id)
         except Exception as e:  # noqa: BLE001
             if "unique" in str(e).lower():
                 raise Conflict("email_exists", "E-mail já cadastrado") from e
             raise
         await _set_roles(conn, uid, roles)
-    return {"id": uid}
+    return {"id": uid, **({"temporary_password": temp, "must_change": True} if temp else {})}
 
 
 async def _set_roles(conn, user_id: int, roles: list[str], project_id: int | None = None) -> None:

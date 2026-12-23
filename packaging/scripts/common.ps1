@@ -1,8 +1,8 @@
-﻿# Orqion Provixa - funções comuns dos instaladores (PowerShell 5.1: Windows 10/11 e Windows Server 2016+)
+﻿# Provixa.IA - funções comuns dos instaladores (PowerShell 5.1: Windows 10/11 e Windows Server 2016+)
 $ErrorActionPreference = "Stop"
 # Program Files de 64 bits mesmo se o PowerShell for de 32 bits
 $PF64 = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
-$AppName = "Orqion Provixa"
+$AppName = "Provixa.IA"
 $TaskServer = "Orqion Provixa Servidor"
 $TaskRunner = "Orqion Provixa Runner"
 $LegacyTasks = @("TestPilot AI Servidor", "TestPilot AI Runner", "Orqion Qortex Servidor", "Orqion Qortex Runner")

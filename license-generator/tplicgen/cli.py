@@ -1,4 +1,4 @@
-"""tplicgen — gerador de chaves de liberação do Orqion Provixa (uso exclusivo do fornecedor).
+"""tplicgen — gerador de chaves de liberação do Provixa.IA (uso exclusivo do fornecedor).
 
   tplicgen init                          cria o par de chaves do emissor (guarde o backup!)
   tplicgen public-key                    mostra a chave pública para configurar no servidor (TP_LICENSE_PUBLIC_KEY)
@@ -27,7 +27,7 @@ def _date(s: str) -> datetime:
 
 
 def main(argv: list[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(prog="tplicgen", description="Gerador de licenças do Orqion Provixa")
+    ap = argparse.ArgumentParser(prog="tplicgen", description="Gerador de licenças do Provixa.IA")
     ap.add_argument("--home", type=Path, default=default_home(), help="pasta das chaves e do registro")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("init")

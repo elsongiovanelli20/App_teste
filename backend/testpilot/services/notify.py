@@ -124,8 +124,8 @@ async def channel_test(ctx: Ctx, channel_id: int) -> dict:
     """Envia uma mensagem de teste agora e devolve o resultado."""
     async with transaction() as conn:
         did = await conn.fetchval("INSERT INTO core.notification_deliveries (channel_id, event, title) VALUES ($1,'test',$2) RETURNING id",
-                                  channel_id, "Teste de notificação do Orqion Provixa")
-    msg = {"event": "test", "title": "Teste de notificação do Orqion Provixa", "severity": "info",
+                                  channel_id, "Teste de notificação do Provixa.IA")
+    msg = {"event": "test", "title": "Teste de notificação do Provixa.IA", "severity": "info",
            "text": "Se você está vendo esta mensagem, o canal está configurado corretamente.", "facts": {}, "link": None}
     return await deliver(did, msg, retry=False)
 

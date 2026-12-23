@@ -193,8 +193,20 @@ async def bpm_import(ctx: Ctx, project_id: int, bpmn_xml: str, process_key: str 
 async def bpm_paths(ctx: Ctx, process_id: int, max_paths: int = 50) -> dict:
     """Enumera os caminhos do início ao fim (cada saída de gateway gera um caminho) para planejar cobertura."""
     async with connection() as conn:
-        els = {r["element_id"]: dict(r) for r in await conn.fetch("SELECT element_id, kind, name, lane, outgoing FROM kb.bpm_elements "
-                                                                  "WHERE process_id=$1", process_id)}
+        paths, els = await _walk_paths(conn, process_id, max_paths)
+    return {"paths": [{"code": f"P{i + 1}", "elements": p, "names": [els[x]["name"] or x for x in p if x in els]}
+                      for i, p in enumerate(paths)], "elements": list(els.values())}
+
+
+async def process_paths(conn, process_id: int, max_paths: int = 50) -> list[list[str]]:
+    """Caminhos do processo como nomes legíveis das etapas (para o escopo do teste)."""
+    paths, els = await _walk_paths(conn, process_id, max_paths)
+    return [[els[x]["name"] or x for x in p if x in els and els[x]["kind"] not in ("sequenceFlow",)] for p in paths]
+
+
+async def _walk_paths(conn, process_id: int, max_paths: int):
+    els = {r["element_id"]: dict(r) for r in await conn.fetch("SELECT element_id, kind, name, lane, outgoing FROM kb.bpm_elements "
+                                                              "WHERE process_id=$1", process_id)}
     starts = [e for e in els.values() if e["kind"] == "startEvent"]
     paths: list[list[str]] = []
 
@@ -216,8 +228,7 @@ async def bpm_paths(ctx: Ctx, process_id: int, max_paths: int = 50) -> dict:
 
     for s in starts:
         walk(s["element_id"], [])
-    return {"paths": [{"code": f"P{i + 1}", "elements": p, "names": [els[x]["name"] or x for x in p if x in els]}
-                      for i, p in enumerate(paths)], "elements": list(els.values())}
+    return paths, els
 
 
 # ---------------- processamento (worker) ----------------

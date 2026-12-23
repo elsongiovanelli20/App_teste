@@ -4,18 +4,26 @@ Localização de elementos com fallback, nesta ordem:
   1. repositório de objetos do mapeamento (objects.json)
   2. data-testid → papel acessível (botão/link) → label → placeholder → texto
   3. OCR na captura de tela (RapidOCR, se instalado e módulo visual_ocr liberado) → clique por coordenada
-Cada passo gera evento (JSONL), captura de tela e registra qual estratégia funcionou.
+Cada passo gera evento (JSONL), captura de tela e registra qual estratégia funcionou. O coletor de evidências
+(evidence.py) acrescenta trace do Playwright, console, rede, acessibilidade, desempenho e a caixa do elemento alvo.
+
+Credenciais: nos passos use {{usuario}} e {{senha}} (ou {{user}}/{{password}}); o valor vem do cofre do servidor
+só durante o trabalho, nunca aparece no plano, no código gerado, nos logs nem no trace.
 """
 from __future__ import annotations
 
 import json
 import os
+import random
 import re
+import sys
 import time
 import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+
+from testpilot_kit.evidence import Recorder
 
 __all__ = ["TP", "StepFailed"]
 
@@ -55,6 +63,43 @@ def _slug(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")
 
 
+def _norm_input(v: str) -> str:
+    """Compara digitado x gravado ignorando o que máscaras costumam acrescentar (pontos, traços, espaços, R$)."""
+    return re.sub(r"[\s.\-/()_:,]", "", re.sub(r"R\$", "", v or "")).lower()
+
+
+# Qual elemento recebe o clique no ponto (x, y): o próprio alvo (ou um filho) ou algo por cima dele.
+HIT_JS = """(e, p) => { const t = document.elementFromPoint(p.x, p.y);
+  if (!t) return { ok: false, over: 'nada (fora da tela)' };
+  if (e === t || e.contains(t) || t.contains(e) || (e.labels && [...e.labels].some(l => l.contains(t)))) return { ok: true };
+  const d = t.closest('label'); if (d && (d.control === e)) return { ok: true };
+  const cls = (t.className && typeof t.className === 'string') ? '.' + t.className.trim().split(/\\s+/).slice(0, 2).join('.') : '';
+  return { ok: false, over: t.tagName.toLowerCase() + (t.id ? '#' + t.id : '') + cls }; }"""
+
+# Camada visual só para o vídeo: cursor, clique e teclas. pointer-events:none e aria-hidden: não interfere no app.
+OVERLAY_JS = r"""(() => { if (window.__tpOverlay) return; window.__tpOverlay = 1;
+  const mk = () => { if (!document.body) return requestAnimationFrame(mk);
+    const o = document.createElement('div'); o.id = '__tp_overlay'; o.setAttribute('aria-hidden', 'true');
+    o.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647';
+    o.innerHTML = '<div id="__tp_c" style="position:fixed;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;'
+      + 'background:rgba(244,114,48,.35);border:2px solid #f47230;left:-40px;top:-40px;transition:transform .08s"></div>'
+      + '<div id="__tp_k" style="position:fixed;left:16px;bottom:16px;font:600 13px Segoe UI,system-ui;color:#fff;'
+      + 'background:rgba(11,19,36,.82);padding:6px 10px;border-radius:8px;display:none;max-width:60vw;white-space:nowrap;overflow:hidden"></div>'
+      + '<div style="position:fixed;right:12px;top:10px;font:600 11px Segoe UI,system-ui;color:#fff;background:rgba(37,125,224,.85);'
+      + 'padding:3px 8px;border-radius:6px">Provixa.IA · modo __MODE__</div>';
+    document.documentElement.appendChild(o);
+    const c = o.querySelector('#__tp_c'), k = o.querySelector('#__tp_k'); let buf = '', tm;
+    addEventListener('mousemove', e => { c.style.left = e.clientX + 'px'; c.style.top = e.clientY + 'px'; }, true);
+    addEventListener('mousedown', () => { c.style.transform = 'scale(.6)'; c.style.background = 'rgba(244,114,48,.8)'; }, true);
+    addEventListener('mouseup', () => { c.style.transform = ''; c.style.background = 'rgba(244,114,48,.35)'; }, true);
+    addEventListener('keydown', e => { const t = e.target || {};
+      const hide = t.type === 'password' || (t.closest && t.closest('[data-sensitive],[data-tp-mask]')) || /cc-|one-time/.test(t.autocomplete || '');
+      const key = e.key.length === 1 ? (hide ? '•' : e.key) : '⟨' + e.key + '⟩';
+      buf = (buf + key).slice(-48); k.textContent = '⌨ ' + buf; k.style.display = 'block';
+      clearTimeout(tm); tm = setTimeout(() => { k.style.display = 'none'; buf = ''; }, 1400); }, true);
+  }; mk(); })();"""
+
+
 class TP:
     def __init__(self) -> None:
         self.base_url = os.environ.get("TP_BASE_URL", "").rstrip("/")
@@ -68,6 +113,7 @@ class TP:
         objs = Path(os.environ.get("TP_OBJECTS", "objects.json"))
         self.objects: dict[str, Any] = json.loads(objs.read_text(encoding="utf-8")) if objs.exists() else {}
         self._pw = self._browser = self.page = None
+        self._ctx = None
         self._attached = False
         self._persistent = None
         self.app_kind = os.environ.get("TP_APP_KIND", "web")
@@ -76,6 +122,26 @@ class TP:
         self._locator_used: str | None = None
         self._expected: str | None = None
         self.last_response = None
+        self.credentials = {"usuario": os.environ.get("TP_CRED_USER", ""), "senha": os.environ.get("TP_CRED_PASS", "")}
+        self.credentials |= {"user": self.credentials["usuario"], "password": self.credentials["senha"],
+                             "login": self.credentials["usuario"], "email": self.credentials["usuario"]}
+        self.rec = Recorder(self.evidence_dir, self.emit, [self.credentials["senha"]])
+        # a gravação do teste é evidência padrão (desligue com evidence.video=false)
+        self.video = os.environ.get("TP_VIDEO", "1") != "0"
+        # fast: preenchimento direto (como uma integração/automação) · human: mouse e teclado como uma pessoa
+        self.input_mode = "human" if os.environ.get("TP_INPUT_MODE", "fast").lower() in ("human", "usuario", "real") else "fast"
+
+    def _val(self, value: str) -> str:
+        """Troca {{usuario}}/{{senha}} pelo valor do cofre. Placeholder sem valor configurado é erro claro."""
+        def rep(m):
+            k = m.group(1).strip().lower()
+            if k not in self.credentials:
+                return m.group(0)
+            if not self.credentials[k]:
+                raise StepFailed(f"O passo usa {{{{{k}}}}}, mas o ambiente não tem credencial no cofre "
+                                 "(Projeto → Ambientes → Credencial de acesso)")
+            return self.credentials[k]
+        return re.sub(r"\{\{\s*([a-zA-Z_]+)\s*\}\}", rep, value) if isinstance(value, str) else value
 
     # ---------- eventos ----------
     def emit(self, **ev: Any) -> None:
@@ -87,6 +153,7 @@ class TP:
     @contextmanager
     def step(self, n: int, name: str):
         self._locator_used = None
+        self.rec.step_begin(n, name)
         t0 = time.perf_counter()
         status, msg = "passed", None
         try:
@@ -98,18 +165,28 @@ class TP:
             status, msg = "failed", str(e)[:1500]
             raise
         finally:
-            shot = self._screenshot(f"{n:02d}_{_slug(name)[:40]}") if self.page else None
-            self.emit(type="step", ord=n, name=name, status=status, duration_ms=int((time.perf_counter() - t0) * 1000),
-                      locator=self._locator_used, screenshot=shot, message=msg)
+            duration = int((time.perf_counter() - t0) * 1000)
+            details = self.rec.step_end(status == "failed") if self.page else {}
+            base = f"{n:02d}_{_slug(name)[:40]}"
+            shot = self._screenshot(base) if self.page else None
+            if status == "failed" and self.page:
+                # na falha: página inteira e o HTML da tela, para o diagnóstico (a IA e quem analisa)
+                full = self._screenshot(f"{base}_falha_pagina_inteira", full_page=True)
+                if full:
+                    details["full_page"] = Path(full).name
+                dom = self.evidence_dir / f"{base}_falha_dom.html"
+                if self.rec.dom_snapshot(dom):
+                    self.emit(type="evidence_file", kind="dom", path=str(dom))
+                    details["dom"] = dom.name
+            self.emit(type="step", ord=n, name=name, status=status, duration_ms=duration,
+                      locator=self._locator_used, screenshot=shot, message=self.rec.scrub(msg) if msg else msg, details=details)
 
-    def _screenshot(self, name: str) -> str | None:
-        try:
-            p = self.evidence_dir / f"{name}.png"
-            self.page.screenshot(path=str(p), full_page=False)
-            self.emit(type="evidence_file", kind="screenshot", path=str(p))
-            return str(p)
-        except Exception:  # noqa: BLE001
+    def _screenshot(self, name: str, full_page: bool = False) -> str | None:
+        p = self.evidence_dir / f"{name}.png"
+        if not self.rec.screenshot(p, full_page=full_page):
             return None
+        self.emit(type="evidence_file", kind="screenshot", path=str(p))
+        return str(p)
 
     # ---------- navegador ----------
     def _ensure_page(self):
@@ -131,7 +208,7 @@ class TP:
             kw["executable_path"] = exe
         elif channel:
             kw["channel"] = channel
-        video = {"record_video_dir": str(self.evidence_dir / "video")} if os.environ.get("TP_VIDEO") == "1" else {}
+        video = {"record_video_dir": str(self.evidence_dir / "video"), "record_video_size": {"width": 1366, "height": 768}} if self.video else {}
         if mode == "attach":
             self._browser = self._pw.chromium.connect_over_cdp(os.environ.get("TP_CDP_URL", "http://127.0.0.1:9222"))
             ctx = self._browser.contexts[0] if self._browser.contexts else self._browser.new_context()
@@ -144,11 +221,18 @@ class TP:
         else:
             self._browser = self._pw.chromium.launch(**kw)
             ctx = self._browser.new_context(viewport={"width": 1366, "height": 768}, locale="pt-BR", **video)
+        if self.video:
+            try:   # cursor, clique e teclas visíveis no vídeo (somem nos prints; senhas aparecem como •)
+                ctx.add_init_script(OVERLAY_JS.replace("__MODE__", "usuário real" if self.input_mode == "human" else "rápido"))
+            except Exception:  # noqa: BLE001
+                pass
         extra = json.loads(os.environ.get("TP_EXTRA_HEADERS", "{}") or "{}")
         if extra:  # liberação do ambiente de teste (ex.: header que o backend do app aceita só em HML)
             ctx.set_extra_http_headers(extra)
         self.page = ctx.new_page()
         self.page.set_default_timeout(self.timeout_ms)
+        self._ctx = ctx
+        self.rec.attach(ctx, self.page)
         return self.page
 
     # ---------- desafios anti-robô (CAPTCHA) ----------
@@ -169,7 +253,7 @@ class TP:
         c = real[0]
         self._screenshot("desafio_captcha")
         self.emit(type="human_needed", reason=f"Desafio {c['vendor']} com chave real na tela (sitekey {c.get('sitekey') or '?'}). "
-                  "Resolva na tela da máquina de teste e confirme no Orqion Provixa. Para evitar a pausa, use chaves de teste ou um header de liberação no ambiente.",
+                  "Resolva na tela da máquina de teste e confirme no Provixa.IA. Para evitar a pausa, use chaves de teste ou um header de liberação no ambiente.",
                   vendor=c["vendor"], headless=self.headless)
         resume = self.events_file.with_name("resume.json")
         end = time.time() + float(os.environ.get("TP_HUMAN_TIMEOUT_S", "900"))
@@ -187,6 +271,15 @@ class TP:
     def close(self) -> None:
         if self._desktop:
             self._desktop.close()
+        video = None
+        if self.page is not None:
+            for kind, path in self.rec.finish():
+                self.emit(type="evidence_file", kind=kind, path=str(path))
+            self.emit(type="case_quality", quality=self.rec.quality())
+            try:
+                video = self.page.video.path() if self.video and self.page.video else None
+            except Exception:  # noqa: BLE001
+                video = None
         try:
             if self._attached:   # navegador do usuário: fecha só a aba do teste, nunca o Chrome dele
                 if self.page:
@@ -200,6 +293,8 @@ class TP:
         finally:
             if self._http:
                 self._http.close()
+            if video and Path(video).exists():   # o vídeo só fica completo depois que o contexto fecha
+                self.emit(type="evidence_file", kind="video", path=str(video))
 
     def _url(self, path: str) -> str:
         return path if re.match(r"^https?://", path) else f"{self.base_url}/{path.lstrip('/')}"
@@ -343,16 +438,71 @@ class TP:
                 return (x, max(ys) + 18) if below else (x, y)
         return None
 
+    # ---------- simulação de usuário real ----------
+    def _pause(self, a: float = 0.06, b: float = 0.22) -> None:
+        time.sleep(random.uniform(a, b))
+
+    def _human_click(self, el, label: str) -> None:
+        """Move o mouse até um ponto do elemento e clica nas coordenadas, como uma pessoa. Antes confere se é o
+        próprio elemento que recebe o clique: banner, modal ou overlay por cima é falha real que el.click() mascara."""
+        el.scroll_into_view_if_needed(timeout=self.timeout_ms)
+        el.wait_for(state="visible", timeout=self.timeout_ms)
+        b = el.bounding_box()
+        if not b:
+            raise StepFailed(f'"{label}" não tem área visível para o usuário clicar')
+        x = b["x"] + b["width"] * random.uniform(0.35, 0.65)
+        y = b["y"] + b["height"] * random.uniform(0.35, 0.65)
+        hit = el.evaluate(HIT_JS, {"x": x, "y": y})
+        if not hit["ok"]:
+            raise StepFailed(f'No modo usuário real o clique em "{label}" cai em outro elemento ({hit["over"]}) que está por cima. '
+                             "Uma pessoa não consegue clicar aqui; o preenchimento direto (fast) não percebe isso.")
+        self.page.mouse.move(x, y, steps=random.randint(8, 18))
+        self._pause()
+        self.page.mouse.click(x, y, delay=random.randint(40, 110))
+
+    def _human_type(self, el, label: str, value: str) -> None:
+        """Clica no campo, apaga o conteúdo com o teclado, digita tecla a tecla e sai com Tab (dispara blur/validação).
+        Depois confere o que ficou no campo: máscara que come caractere, campo que só aceita colar etc."""
+        self._human_click(el, label)
+        mod = "Meta" if sys.platform == "darwin" else "Control"
+        self.page.keyboard.press(f"{mod}+A")
+        self.page.keyboard.press("Backspace")
+        for ch in value:
+            self.page.keyboard.type(ch)
+            time.sleep(random.uniform(0.03, 0.11))
+        self._pause(0.1, 0.3)
+        try:
+            got = el.input_value(timeout=1500)
+        except Exception:  # noqa: BLE001 - contenteditable, componentes próprios
+            got = None
+        self.page.keyboard.press("Tab")
+        if got is None:
+            return
+        secret = value in (self.credentials.get("senha"),)
+        if not got and value:
+            raise StepFailed(f'Digitado em "{label}" pelo teclado, mas o campo ficou vazio (o app não aceitou a digitação)')
+        if _norm_input(got) != _norm_input(value):
+            if len(_norm_input(got)) < len(_norm_input(value)):
+                shown = "•••" if secret else f'"{got[:80]}"'
+                raise StepFailed(f'Digitado "{"•••" if secret else value[:80]}" em "{label}", mas o campo ficou {shown}: '
+                                 "a digitação perdeu caracteres (máscara, limite ou evento de teclado)")
+            self.rec.note(f'"{label}": o app reformatou o valor digitado para "{"•••" if secret else got[:80]}"')
+
     def click(self, label: str) -> None:
         if self.desktop:
             return self.desktop.click(label)
         el = self._find(label, "click")
         if el:
-            el.click()
+            self.rec.mark_element(el)
+            if self.input_mode == "human":
+                self._human_click(el, label)
+            else:
+                el.click()
             self.check_challenge()
             return
         pt = self._ocr_point(label)
         if pt:
+            self.rec.mark_point(*pt)
             self.page.mouse.click(*pt)
             self._locator_used = "ocr_text"
             self.check_challenge()
@@ -369,15 +519,22 @@ class TP:
         raise StepFailed(f'Elemento clicável "{label}" não encontrado (testid, papel, texto' + (", OCR)" if self.vision else ")"))
 
     def fill(self, label: str, value: str) -> None:
+        value = self._val(value)
         if self.desktop:
             return self.desktop.fill(label, value)
         el = self._find(label, "fill")
         if el:
+            self.rec.mark_element(el)
             kind = (el.get_attribute("type") or "").lower()
-            if kind in ("range", "color"):
-                # controles deslizantes e de cor não aceitam digitação: define o valor e dispara os eventos
-                el.evaluate("(e, v) => { e.value = v; e.dispatchEvent(new Event('input', {bubbles: true}));"
-                            " e.dispatchEvent(new Event('change', {bubbles: true})); }", value)
+            if kind in ("range", "color", "date", "time", "datetime-local", "month", "week", "file"):
+                # controles sem digitação livre: define o valor e dispara os eventos
+                if kind in ("date", "time", "datetime-local", "month", "week"):
+                    el.fill(value)
+                else:
+                    el.evaluate("(e, v) => { e.value = v; e.dispatchEvent(new Event('input', {bubbles: true}));"
+                                " e.dispatchEvent(new Event('change', {bubbles: true})); }", value)
+            elif self.input_mode == "human":
+                self._human_type(el, label, value)
             else:
                 el.fill(value)
             return
@@ -399,9 +556,14 @@ class TP:
         raise StepFailed(f'Campo "{label}" não encontrado')
 
     def select(self, label: str, value: str) -> None:
+        value = self._val(value)
         el = self._find(label, "fill")
         if not el:
             raise StepFailed(f'Lista "{label}" não encontrada')
+        self.rec.mark_element(el)
+        if self.input_mode == "human":
+            self._human_click(el, label)       # a pessoa abre a lista antes de escolher
+            self.page.keyboard.press("Escape")
         for attempt in ({"label": value}, {"value": value}):
             try:
                 el.select_option(**attempt, timeout=2000)
@@ -422,7 +584,13 @@ class TP:
                               ("aria", pg.get_by_role("radio", name=label)), ("testid", pg.get_by_test_id(_slug(label)))):
             try:
                 if loc.count() > 0:
-                    loc.first.set_checked(on)
+                    self.rec.mark_element(loc.first)
+                    if self.input_mode == "human" and loc.first.is_checked() != on:
+                        self._human_click(loc.first, label)
+                        if loc.first.is_checked() != on:
+                            raise StepFailed(f'Clique do usuário em "{label}" não mudou a marcação')
+                    else:
+                        loc.first.set_checked(on)
                     self._locator_used = strategy
                     return
             except Exception:  # noqa: BLE001
@@ -443,6 +611,7 @@ class TP:
         loc = self._ensure_page().get_by_text(text)
         try:
             loc.first.wait_for(state="visible", timeout=self.timeout_ms)
+            self.rec.mark_element(loc.first)
             self._locator_used = "text"
         except Exception as e:  # noqa: BLE001
             raise StepFailed(f'Texto esperado não apareceu: "{text}"') from e
@@ -455,6 +624,8 @@ class TP:
         el = self._find(label, "fill")
         if not el:
             raise StepFailed(f'Campo "{label}" não encontrado')
+        value = self._val(value)
+        self.rec.mark_element(el)
         got = el.input_value()
         if got != value:
             raise StepFailed(f'Campo "{label}": esperado "{value}", obtido "{got}"')

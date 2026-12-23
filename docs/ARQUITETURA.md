@@ -1,4 +1,4 @@
-# Orqion Provixa: arquitetura
+# Provixa.IA: arquitetura
 
 ```
  Navegador (React)     Claude/IDE/CI (MCP)      Webhooks Git/BPM

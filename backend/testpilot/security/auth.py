@@ -67,7 +67,7 @@ def new_totp_secret() -> str:
 
 
 def totp_uri(secret: str, email: str) -> str:
-    return pyotp.TOTP(secret).provisioning_uri(name=email, issuer_name="Orqion Provixa")
+    return pyotp.TOTP(secret).provisioning_uri(name=email, issuer_name="Provixa.IA")
 
 
 def totp_step(secret: str, code: str, *, now: float | None = None) -> int | None:

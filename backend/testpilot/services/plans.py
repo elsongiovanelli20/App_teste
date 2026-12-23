@@ -15,7 +15,10 @@ PLAN_SYSTEM = ("Você é um analista de testes. Estruture o plano de testes em J
                '{"suites":[{"code":"S1","name":"...","cases":[{"code":"CT-001","title":"...","steps":[{"action":"..."}],'
                '"expected":"...","kinds":["positive"],"priority":"high","requirement_codes":["REQ-1"],"exec_mode":"script"}]}]}. '
                "Use nos passos a linguagem: abrir <rota>; preencher \"campo\" com \"valor\"; clicar \"texto\"; "
-               "verificar texto \"x\"; api POST /caminho {json} => 201. Responda só o JSON.")
+               "verificar texto \"x\"; verificar url contém \"trecho\"; selecionar \"campo\" opção \"valor\"; marcar \"rótulo\"; "
+               "api POST /caminho {json} => 201. Para login use os marcadores {{usuario}} e {{senha}} (nunca escreva senhas reais). "
+               "Cada caso precisa de um resultado esperado verificável (o que deve aparecer na tela ou mudar de estado). "
+               "Cubra caminho feliz, validações (campos obrigatórios, formatos, limites) e regras de negócio. Responda só o JSON.")
 
 
 async def _insert_version(conn, plan_id: int, structured: dict, *, generated_by: str, user_id: int | None,
@@ -152,20 +155,25 @@ async def plans_generate(ctx: Ctx, project_id: int, name: str, source_ids: list[
     if not readiness["ready"] and not ignore_gaps:
         return {"needs_clarification": True, "questions": readiness["questions"], "strategy": readiness["strategy"],
                 "message": f"Antes de montar o plano preciso de {readiness['blocking']} resposta(s). Responda as perguntas ou dispense as que não se aplicam."}
+    from testpilot.services.scope import filter_chunks, load_scope, scope_plan_text, scope_prompt, tag_areas
     async with connection() as conn:
+        sc = await load_scope(conn, project_id)
         srcs = await conn.fetch("SELECT id FROM kb.sources WHERE project_id=$1 AND status='ready' AND ($2::bigint[] IS NULL OR id = ANY($2))",
                                 project_id, source_ids)
         ids = [r["id"] for r in srcs]
-        text = "\n".join(r["content"] for r in await conn.fetch(
+        text = "\n".join(filter_chunks(sc, [r["content"] for r in await conn.fetch(
             "SELECT c.content FROM kb.chunks c JOIN kb.sources s ON s.id=c.source_id WHERE c.source_id = ANY($1) "
-            "AND s.kind IN ('test_plan_text','user_story','document','pdd','sdd','transcript','conversation') ORDER BY c.source_id, c.ord", ids))
+            "AND s.kind IN ('test_plan_text','user_story','document','pdd','sdd','transcript','conversation') ORDER BY c.source_id, c.ord", ids)]))
         reqs = rows(await conn.fetch("SELECT code, kind, text, story_key FROM kb.requirements WHERE project_id=$1 AND active", project_id))
         confidential = await conn.fetchval("SELECT bool_or(confidential) FROM kb.sources WHERE id = ANY($1)", ids) or False
         rules = [r["text"] for r in await conn.fetch("SELECT text FROM plan.acceptance_rules WHERE project_id=$1 AND active", project_id)]
-    if not text.strip() and not reqs:
+    scope_txt = scope_prompt(sc)
+    scope_flows = scope_plan_text(sc)
+    if not text.strip() and not reqs and not scope_flows.strip():
         raise AppError("no_sources", "Nenhuma fonte processada para gerar o plano")
     structured, provider = None, "heuristico"
-    ai = await complete("plan", PLAN_SYSTEM, f"Requisitos:\n{json.dumps(reqs, ensure_ascii=False)}\n\nRegras de aceitação:\n"
+    ai = await complete("plan", PLAN_SYSTEM, (scope_txt + "\n\n" if scope_txt else "")
+                        + f"Requisitos:\n{json.dumps(reqs, ensure_ascii=False)}\n\nRegras de aceitação:\n"
                         f"{json.dumps(rules, ensure_ascii=False)}\n\nTexto do usuário e documentos:\n{text[:60000]}",
                         project_id=project_id, confidential=confidential)
     if ai:
@@ -178,7 +186,9 @@ async def plans_generate(ctx: Ctx, project_id: int, name: str, source_ids: list[
         except Exception:  # noqa: BLE001
             structured = None
     if structured is None:
-        structured = heuristic.structure_plan(text, reqs)
+        # sem IA: os fluxos do escopo vêm primeiro (cada área vira suíte), depois o texto das fontes
+        structured = heuristic.structure_plan((scope_flows + "\n" + text) if scope_flows else text, reqs)
+    structured = tag_areas(sc, structured)
     async with transaction() as conn:
         structured = await apply_answers(conn, project_id, structured)
         plan = await conn.fetchrow("SELECT id FROM plan.plans WHERE project_id=$1 AND name=$2", project_id, name)

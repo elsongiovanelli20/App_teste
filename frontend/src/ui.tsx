@@ -230,6 +230,21 @@ const P: Record<string, string> = {
   chevron: "M9 6l6 6-6 6",
   bell: "M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0",
   user: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21v-1a8 8 0 0 1 16 0v1",
+  image: "M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5zM4 16l4.5-4.5 4 4L15 13l5 5M15.5 9.5h.01",
+  film: "M4 5h16v14H4zM8 5v14M16 5v14M4 9h4M4 15h4M16 9h4M16 15h4",
+  target: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 12h.01",
+  layers: "M12 3 2 8l10 5 10-5zM2 13l10 5 10-5M2 17.5l10 5 10-5",
+  access: "M12 6a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM5 8l7 1.5L19 8M12 9.5V14l-3 7M12 14l3 7",
+  gauge: "M12 21a9 9 0 1 1 9-9M12 12l4.5-4.5M7 16h.01M5 12h.01M7 8h.01M12 6h.01",
+  alert: "M12 3 2 20h20zM12 10v4.5M12 17.5h.01",
+  file: "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6",
+  list: "M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01",
+  back: "M15 6l-6 6 6 6",
+  external: "M14 4h6v6M20 4l-9 9M18 14v5.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 19.5v-11A1.5 1.5 0 0 1 5.5 7H11",
+  network: "M12 5a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM5 23a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM19 23a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM12 5v7M12 12l-7 7M12 12l7 7",
+  terminal: "M4 5h16v14H4zM8 10l3 2.5L8 15M13 15h4",
+  wand: "M15 4V2M15 10V8M19 6h2M9 6h2M17.8 3.2 19.2 1.8M12.2 8.8 10.8 10.2M17.8 8.8l1.4 1.4M3 21 13 11",
+  play2: "M7 4v16l13-8z",
 };
 export type IconName = keyof typeof P;
 export function Icon({ name, size = 16, className }: { name: IconName; size?: number; className?: string }) {

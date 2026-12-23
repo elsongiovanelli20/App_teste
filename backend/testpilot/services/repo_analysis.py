@@ -100,6 +100,11 @@ async def analyze_repo(repo_id: int) -> dict:
     # transportes que executam comandos ficam desligados; hooks do repositório clonado nunca rodam
     cfg = [("safe.directory", "*"), ("protocol.ext.allow", "never"), ("protocol.fd.allow", "never"),
            ("core.hooksPath", os.devnull), ("http.followRedirects", "false")]
+    if os.name == "nt":
+        # Git for Windows com Schannel usa o repositório de certificados do Windows (CA corporativa/inspeção de TLS)
+        cfg.append(("http.sslBackend", "schannel"))
+    if os.environ.get("HTTPS_PROXY"):
+        cfg.append(("http.proxy", os.environ["HTTPS_PROXY"]))
     if token and url.startswith("https://"):
         cfg.append(("http.extraHeader", f"Authorization: Bearer {token}"))
     env["GIT_CONFIG_COUNT"] = str(len(cfg))

@@ -20,7 +20,8 @@ async def ai_verdict(case_run_id: int) -> dict:
         case = row(await conn.fetchrow("SELECT code, title, expected, exec_mode FROM plan.cases WHERE id=$1", cr["case_id"])) or {}
         steps = rows(await conn.fetch("SELECT ord, name, status, message, locator_used FROM run.step_runs WHERE case_run_id=$1 ORDER BY ord", case_run_id))
         rules = [r["text"] for r in await conn.fetch("SELECT text FROM plan.acceptance_rules WHERE project_id=$1 AND active", cr["project_id"])]
-    result = {"status": cr["status"], "error": cr["error"], "autocorrected": cr["autocorrected"], "steps": steps}
+    result = {"status": cr["status"], "error": cr["error"], "autocorrected": cr["autocorrected"], "steps": steps,
+              "quality": cr["quality"] or {}}
     v = None
     ai = await complete("verdict", VERDICT_SYSTEM, json.dumps({"case": case, "result": result, "rules": rules}, default=str,
                                                                ensure_ascii=False), project_id=cr["project_id"])

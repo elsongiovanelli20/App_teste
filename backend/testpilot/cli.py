@@ -9,7 +9,7 @@ import sys
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(prog="testpilot", description="Orqion Provixa — servidor on-premise")
+    ap = argparse.ArgumentParser(prog="testpilot", description="Provixa.IA — servidor on-premise")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("serve", help="Sobe API + MCP + worker + agendador")
     sub.add_parser("migrate", help="Aplica as migrações do banco")
@@ -23,6 +23,7 @@ def main() -> None:
     lic = sub.add_parser("install-license", help="Instala chave de liberação a partir de texto ou arquivo .lic")
     lic.add_argument("value")
     a = ap.parse_args()
+    _network()
 
     if a.cmd == "serve":
         import uvicorn
@@ -46,6 +47,15 @@ def main() -> None:
         asyncio.run(_set_root(a.path))
     elif a.cmd == "install-license":
         asyncio.run(_install(a.value))
+
+
+def _network() -> None:
+    """Antes de qualquer conexão: CAs do Windows (inspeção de TLS corporativa), proxy e CAs adicionais."""
+    from testpilot import netcfg
+    from testpilot.config import get_settings
+    s = get_settings()
+    extra = s.ca_bundle or (str(s.data_dir / "ca-adicionais.pem") if (s.data_dir / "ca-adicionais.pem").exists() else "")
+    netcfg.apply(proxy=s.proxy or None, no_proxy=s.no_proxy or None, ca_bundle=extra or None, system_trust=s.system_trust)
 
 
 async def _create_admin(email: str, name: str) -> None:

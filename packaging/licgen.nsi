@@ -1,4 +1,4 @@
-; Orqion Provixa - Gerador de Licenças (uso exclusivo do fornecedor; NÃO entregue aos clientes)
+; Provixa.IA - Gerador de Licenças (uso exclusivo do fornecedor; NÃO entregue aos clientes)
 Unicode true
 SetCompressor /SOLID lzma
 RequestExecutionLevel admin
@@ -6,7 +6,7 @@ RequestExecutionLevel admin
 !define MUI_ICON "scripts\provixa.ico"
 !define MUI_UNICON "scripts\provixa.ico"
 
-!define APP "Orqion Provixa - Gerador de Licenças"
+!define APP "Provixa.IA - Gerador de Licenças"
 !define VER "1.3.1"
 Name "${APP}"
 OutFile "..\dist\OrqionProvixa-GeradorLicencas-Setup-${VER}.exe"
@@ -15,7 +15,7 @@ VIProductVersion "1.3.1.0"
 VIAddVersionKey "ProductName" "${APP}"
 VIAddVersionKey "FileVersion" "${VER}"
 VIAddVersionKey "FileDescription" "Instalador do Gerador de Licenças"
-VIAddVersionKey "LegalCopyright" "Orqion"
+VIAddVersionKey "LegalCopyright" "Provixa.IA"
 
 !define MUI_WELCOMEPAGE_TEXT "Emite as chaves de liberação dos clientes: validade, módulos e limites.$\r$\n$\r$\nA chave privada do emissor fica só nesta máquina, protegida por senha, em %APPDATA%\TestPilotLicenseGenerator. Faça backup dessa pasta: sem ela não dá para renovar licenças."
 !insertmacro MUI_PAGE_WELCOME
@@ -41,7 +41,9 @@ SectionEnd
 Section "Uninstall"
   SetShellVarContext all
   Delete "$DESKTOP\Gerador de Licenças Orqion.lnk"
+  Delete "$DESKTOP\Gerador de Licenças Provixa.IA.lnk"
   Delete "$SMPROGRAMS\Orqion Provixa\Gerador de Licenças.lnk"
+  Delete "$SMPROGRAMS\Provixa.IA\Gerador de Licenças.lnk"
   RMDir /r "$INSTDIR"
   DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\OrqionProvixaLicGen"
   ; a pasta de chaves (%APPDATA%\TestPilotLicenseGenerator) é mantida de propósito

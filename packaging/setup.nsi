@@ -1,4 +1,4 @@
-; Orqion Provixa - instalador (NSIS, licença zlib: gratuito para uso comercial)
+; Provixa.IA - instalador (NSIS, licença zlib: gratuito para uso comercial)
 Unicode true
 SetCompressor /SOLID lzma
 RequestExecutionLevel admin
@@ -7,7 +7,7 @@ RequestExecutionLevel admin
 !define MUI_UNICON "scripts\provixa.ico"
 !include "Sections.nsh"
 
-!define APP "Orqion Provixa"
+!define APP "Provixa.IA"
 !define VER "1.3.1"
 Name "${APP} ${VER}"
 OutFile "..\dist\OrqionProvixa-Setup-${VER}.exe"
@@ -17,11 +17,11 @@ VIProductVersion "1.3.1.0"
 VIAddVersionKey "ProductName" "${APP}"
 VIAddVersionKey "FileVersion" "${VER}"
 VIAddVersionKey "FileDescription" "Instalador do ${APP}"
-VIAddVersionKey "LegalCopyright" "Orqion"
+VIAddVersionKey "LegalCopyright" "Provixa.IA"
 
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "Instalação do ${APP}"
-!define MUI_WELCOMEPAGE_TEXT "Plataforma on-premise de testes de sistemas com IA.$\r$\n$\r$\nSe uma versão anterior (TestPilot AI ou Orqion Qortex) estiver instalada, ela é atualizada: banco, licença, cofre e configurações são mantidos.$\r$\n$\r$\nO instalador usa o Python 3.12 e o PostgreSQL. Se não existirem, eles são baixados dos sites oficiais (ou lidos da pasta prereq, para máquinas sem internet).$\r$\n$\r$\nCada etapa abre uma janela do PowerShell que mostra o progresso e pode pedir dados (endereço do servidor, token do runner)."
+!define MUI_WELCOMEPAGE_TEXT "Plataforma on-premise de testes de sistemas com IA.$\r$\n$\r$\nSe uma versão anterior (TestPilot AI, Orqion Qortex ou Orqion Provixa) estiver instalada, ela é atualizada: banco, licença, cofre e configurações são mantidos.$\r$\n$\r$\nO instalador usa o Python 3.12 e o PostgreSQL. Se não existirem, eles são baixados dos sites oficiais (ou lidos da pasta prereq, para máquinas sem internet).$\r$\n$\r$\nCada etapa abre uma janela do PowerShell que mostra o progresso e pode pedir dados (endereço do servidor, token do runner)."
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_DIRECTORY
@@ -38,7 +38,7 @@ Section "-Arquivos" SecFiles
   WriteUninstaller "$INSTDIR\Desinstalar.exe"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\OrqionProvixa" "DisplayName" "${APP}"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\OrqionProvixa" "DisplayVersion" "${VER}"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\OrqionProvixa" "Publisher" "Orqion"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\OrqionProvixa" "Publisher" "Provixa.IA"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\OrqionProvixa" "DisplayIcon" "$INSTDIR\scripts\provixa.ico"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\OrqionProvixa" "UninstallString" '"$INSTDIR\Desinstalar.exe"'
   WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\OrqionProvixa" "NoModify" 1

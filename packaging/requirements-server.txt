@@ -22,3 +22,5 @@ pypdf
 python-docx
 openpyxl
 psutil
+pillow
+truststore

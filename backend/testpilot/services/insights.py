@@ -1,0 +1,316 @@
+"""Assistente de IA para analisar os resultados (caso, execução ou projeto) e relatório consolidado da execução.
+
+O assistente responde só com base nos fatos do Provixa.IA (passos, mensagens, evidências, qualidade, regressões,
+mudanças entre versões, comparação dos modos de entrada) e cita de onde tirou. Sem IA configurada, responde com
+uma análise determinística dos mesmos fatos.
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from html import escape
+
+from testpilot.ai.providers import complete
+from testpilot.core.capability import Ctx, capability
+from testpilot.core.errors import AppError, NotFound
+from testpilot.db.pool import connection
+
+ASSISTANT_SYSTEM = (
+    "Você é o assistente de QA do Provixa.IA, um QA sênior. Responda em português do Brasil, direto e útil, usando SOMENTE os FATOS "
+    "em JSON (resultados, passos, mensagens, erros de JavaScript, chamadas de API, segurança, acessibilidade, desempenho, regressões "
+    "entre versões, comparação entre preenchimento direto e usuário real). Quando citar algo, diga a fonte (ex.: caso SIN-03, passo 4; "
+    "API POST /api/sinistros 500). Diferencie defeito do produto, problema do teste e ambiente. Se os fatos não bastam, diga o que "
+    "falta e como obter. Termine com próximos passos concretos quando fizer sentido. Não invente."
+)
+
+
+async def _case_facts(conn, case_run_id: int) -> dict:
+    from testpilot.services.evidence import case_evidence
+    d = await case_evidence(conn, case_run_id, with_links=False)
+    steps = [{"n": s.get("ord"), "passo": s.get("name"), "status": s.get("status"), "mensagem": s.get("message"),
+              "esperado": s.get("expected"), "url": (s.get("details") or {}).get("url"),
+              "console": [c.get("text") for c in ((s.get("details") or {}).get("console") or [])][:5],
+              "rede": [(n.get("status"), n.get("method"), n.get("url")) for n in ((s.get("details") or {}).get("network") or [])][:6],
+              "notas": (s.get("details") or {}).get("notes")} for s in d.get("steps") or []]
+    c = d["case"]
+    return {"caso": c.get("case_code"), "titulo": c.get("title"), "status": c.get("status"), "erro": c.get("error"),
+            "esperado": c.get("expected"), "qualidade": d.get("quality"), "parecer": d.get("verdict"), "passos": steps,
+            "seguranca": [x.get("title") for x in (d.get("security") or [])][:10],
+            "api": [(a.get("method"), a.get("route"), a.get("status"), a.get("ms_max")) for a in (d.get("api") or [])][:25]}
+
+
+async def _execution_facts(conn, execution_id: int) -> dict:
+    from testpilot.services.triage import classify
+    e = await conn.fetchrow("""SELECT e.id, e.code, e.status, e.summary, e.mode, e.input_mode, e.pair_id, e.build_label, e.project_id,
+                                      pl.name plano, e.started_at, e.finished_at FROM run.executions e LEFT JOIN plan.plans pl ON pl.id=e.plan_id
+                               WHERE e.id=$1""", execution_id)
+    if not e:
+        raise NotFound("execution_not_found", "Execução não encontrada")
+    cases = await conn.fetch(
+        """SELECT cr.id, cr.case_code, c.title, cr.status, cr.regression, cr.duration_ms, cr.error->>'message' msg, cr.quality,
+                  (SELECT sr.name FROM run.step_runs sr WHERE sr.case_run_id=cr.id AND sr.status='failed' ORDER BY sr.ord LIMIT 1) passo,
+                  fs.sample_message sig
+           FROM run.case_runs cr LEFT JOIN plan.cases c ON c.id=cr.case_id LEFT JOIN run.failure_signatures fs ON fs.id=cr.failure_signature_id
+           WHERE cr.execution_id=$1 ORDER BY cr.case_code""", execution_id)
+    q_tot = {"console_errors": 0, "http_errors": 0, "security_high": 0, "a11y_critical": 0}
+    for c in cases:
+        q = c["quality"] or {}
+        q_tot["console_errors"] += q.get("console_errors") or 0
+        q_tot["http_errors"] += q.get("http_errors") or 0
+        q_tot["security_high"] += (q.get("security") or {}).get("high", 0) + (q.get("security") or {}).get("critical", 0)
+        q_tot["a11y_critical"] += ((q.get("a11y") or {}).get("by_impact") or {}).get("critical", 0)
+    ch = await conn.fetchrow("""SELECT c.summary, c.narrative, c.diff FROM qa.change_reports c JOIN qa.baselines b ON b.id=c.to_id
+                                WHERE b.execution_id=$1 ORDER BY c.created_at DESC LIMIT 1""", execution_id)
+    facts = {"execucao": e["code"], "plano": e["plano"], "status": e["status"], "resumo": e["summary"], "modo_entrada": e["input_mode"],
+             "build": e["build_label"],
+             "casos": [{"caso": c["case_code"], "titulo": c["title"], "status": c["status"], "regressao": c["regression"],
+                        "passo_que_falhou": c["passo"], "mensagem": (c["sig"] or c["msg"] or "")[:400] or None,
+                        "categoria": classify(c["sig"] or c["msg"] or "") if c["status"] in ("failed", "error") else None,
+                        "duracao_s": round((c["duration_ms"] or 0) / 1000, 1)} for c in cases],
+             "qualidade_total": q_tot}
+    if ch:
+        facts["mudancas_desde_referencia"] = {"resumo": ch["summary"], "regressoes": [f for f in (ch["diff"] or []) if f.get("regression")][:25]}
+    pair = e["pair_id"] or await conn.fetchval("SELECT id FROM run.executions WHERE pair_id=$1", execution_id)
+    if pair:
+        other = {r["case_code"]: r["status"] for r in await conn.fetch("SELECT case_code, status FROM run.case_runs WHERE execution_id=$1", pair)}
+        facts["comparacao_modos"] = [{"caso": c["case_code"], e["input_mode"]: c["status"], ("human" if e["input_mode"] == "fast" else "fast"):
+                                      other.get(c["case_code"])} for c in cases if other.get(c["case_code"]) and other[c["case_code"]] != c["status"]]
+    facts["_project_id"] = e["project_id"]
+    return facts
+
+
+async def _project_facts(conn, project_id: int) -> dict:
+    p = await conn.fetchrow("SELECT key, name, app_type, scope_mode FROM core.projects WHERE id=$1", project_id)
+    last = await conn.fetch("""SELECT code, status, summary, input_mode, finished_at FROM run.executions WHERE project_id=$1
+                               ORDER BY queued_at DESC LIMIT 8""", project_id)
+    ch = await conn.fetchrow("SELECT summary, narrative FROM qa.change_reports WHERE project_id=$1 ORDER BY created_at DESC LIMIT 1", project_id)
+    flaky = await conn.fetch("""SELECT case_code, count(*) FILTER (WHERE status='passed') ok, count(*) FILTER (WHERE status IN ('failed','error')) nok
+                                FROM run.case_runs WHERE project_id=$1 AND created_at > now() - interval '30 days'
+                                GROUP BY case_code HAVING count(*) FILTER (WHERE status='passed') > 0
+                                   AND count(*) FILTER (WHERE status IN ('failed','error')) > 0 ORDER BY 3 DESC LIMIT 10""", project_id)
+    rev = await conn.fetchrow("SELECT title, score, metrics FROM qa.code_reviews WHERE project_id=$1 AND status='done' ORDER BY created_at DESC LIMIT 1",
+                              project_id)
+    return {"projeto": dict(p), "ultimas_execucoes": [dict(r) for r in last],
+            "ultima_comparacao": dict(ch) if ch else None, "instaveis_30d": [dict(r) for r in flaky],
+            "revisao_codigo": dict(rev) if rev else None}
+
+
+def _fallback_answer(question: str, facts: dict) -> str:
+    ql = (question or "").lower()
+    lines = []
+    if "casos" in facts:
+        bad = [c for c in facts["casos"] if c["status"] in ("failed", "error", "blocked")]
+        s = facts.get("resumo") or {}
+        lines.append(f"Execução {facts['execucao']}: {s.get('passed', 0)}/{s.get('total', 0)} passaram, {len(bad)} com problema.")
+        cats: dict[str, list] = {}
+        for c in bad:
+            cats.setdefault(c.get("categoria") or "a analisar", []).append(c)
+        names = {"product": "possível defeito do produto", "test": "manutenção do teste", "environment": "ambiente",
+                 "data": "massa de dados", "unknown": "a analisar"}
+        for cat, cs in cats.items():
+            lines.append(f"• {names.get(cat, cat)} ({len(cs)}): " + "; ".join(
+                f"{c['caso']} no passo “{c['passo_que_falhou'] or '—'}” — {(c['mensagem'] or '')[:140]}" for c in cs[:4]))
+        reg = (facts.get("mudancas_desde_referencia") or {}).get("regressoes") or []
+        if reg and ("regress" in ql or "mud" in ql or not ql.strip() or True):
+            lines.append(f"Regressões em relação à versão de referência: {len(reg)}. " + "; ".join(r["title"] for r in reg[:5]))
+        if facts.get("comparacao_modos"):
+            lines.append("Diferença entre preenchimento direto e usuário real: " + "; ".join(
+                f"{x['caso']} ({', '.join(f'{k}={v}' for k, v in x.items() if k != 'caso')})" for x in facts["comparacao_modos"][:5]))
+        qt = facts.get("qualidade_total") or {}
+        extra = [f"{v} {k.replace('_', ' ')}" for k, v in qt.items() if v]
+        if extra:
+            lines.append("Sinais de qualidade: " + ", ".join(extra) + ".")
+    elif "passos" in facts:
+        lines.append(f"Caso {facts['caso']} ({facts['titulo']}): {facts['status']}.")
+        for s in facts["passos"]:
+            if s["status"] == "failed":
+                lines.append(f"Falhou no passo {s['n']} “{s['passo']}”: {s['mensagem']}")
+                if s.get("console"):
+                    lines.append("Erros de JavaScript nesse passo: " + "; ".join(str(x) for x in s["console"][:3]) +
+                                 " → provável defeito do app, não do teste.")
+                if any((r[0] or 0) >= 500 for r in s.get("rede") or []):
+                    lines.append("A API respondeu erro 5xx nesse passo → verifique o backend.")
+        if facts.get("esperado"):
+            lines.append(f"Resultado esperado do caso: {facts['esperado']}")
+    else:
+        ue = facts.get("ultimas_execucoes") or []
+        lines.append(f"Projeto {facts['projeto']['name']}: últimas execuções " + ", ".join(f"{e['code']} {e['status']}" for e in ue[:5]) + ".")
+        if facts.get("instaveis_30d"):
+            lines.append("Casos instáveis (passam e falham): " + ", ".join(f["case_code"] for f in facts["instaveis_30d"][:6]))
+        if facts.get("ultima_comparacao"):
+            lines.append("Última comparação de versões: " + json.dumps(facts["ultima_comparacao"]["summary"], ensure_ascii=False))
+    lines.append("(Resposta sem IA generativa: configure um provedor em Configurações > IA para análises em linguagem natural.)")
+    return "\n".join(lines)
+
+
+@capability("assistant.ask", permission="executions.read")
+async def assistant_ask(ctx: Ctx, question: str, project_id: int | None = None, execution_id: int | None = None,
+                        case_run_id: int | None = None, history: list[dict] | None = None) -> dict:
+    """Pergunte sobre um caso, uma execução ou o projeto: por que falhou, o que mudou, é defeito ou teste, o que fazer."""
+    question = (question or "").strip()[:2000]
+    if not question:
+        raise AppError("empty_question", "Escreva a pergunta")
+    async with connection() as conn:
+        if case_run_id:
+            pid = await conn.fetchval("SELECT project_id FROM run.case_runs WHERE id=$1", case_run_id)
+            if not pid:
+                raise NotFound("case_not_found", "Caso não encontrado")
+            ctx.require_project(pid)
+            facts, scope = await _case_facts(conn, case_run_id), "caso"
+            ex = await conn.fetchval("SELECT execution_id FROM run.case_runs WHERE id=$1", case_run_id)
+            ef = await _execution_facts(conn, ex)
+            facts["contexto_execucao"] = {k: ef[k] for k in ("execucao", "resumo", "modo_entrada") if k in ef}
+            facts["contexto_execucao"]["mudancas"] = (ef.get("mudancas_desde_referencia") or {}).get("resumo")
+        elif execution_id:
+            facts = await _execution_facts(conn, execution_id)
+            pid = facts.pop("_project_id")
+            ctx.require_project(pid)
+            scope = "execução"
+        elif project_id:
+            ctx.require_project(project_id)
+            pid, facts, scope = project_id, await _project_facts(conn, project_id), "projeto"
+        else:
+            raise AppError("no_scope", "Informe o caso, a execução ou o projeto")
+    hist = [{"role": h.get("role"), "text": str(h.get("text"))[:1500]} for h in (history or [])[-6:] if h.get("role") in ("user", "assistant")]
+    prompt = json.dumps({"escopo": scope, "fatos": facts, "conversa_anterior": hist, "pergunta": question}, ensure_ascii=False, default=str)
+    res = await complete("assistant", ASSISTANT_SYSTEM, prompt[:60000], project_id=pid)
+    if res and res.text.strip():
+        answer, provider = res.text.strip(), res.provider
+    else:
+        answer, provider = _fallback_answer(question, facts), "heuristic"
+    sugg = {"caso": ["Por que este caso falhou?", "É defeito do app ou do teste?", "Como reproduzir manualmente?"],
+            "execução": ["Resuma os defeitos do produto", "O que mudou desde a versão de referência?", "O que só falha com usuário real?"],
+            "projeto": ["Quais casos estão instáveis?", "Qual a tendência de qualidade?", "Onde investir em testes?"]}[scope]
+    return {"answer": answer, "provider": provider, "scope": scope, "suggestions": sugg}
+
+
+# ---------------- relatório consolidado ----------------
+async def consolidated(execution_id: int) -> dict:
+    async with connection() as conn:
+        facts = await _execution_facts(conn, execution_id)
+        pid = facts["_project_id"]
+        proj = await conn.fetchrow("SELECT key, name FROM core.projects WHERE id=$1", pid)
+        sec, api_slow, api_err, a11y = [], [], [], {}
+        evs = await conn.fetch("""SELECT ev.kind, ev.path, cr.case_code FROM run.evidences ev JOIN run.case_runs cr ON cr.id=ev.case_run_id
+                                  WHERE cr.execution_id=$1 AND ev.kind IN ('security','api','a11y')""", execution_id)
+        rev = await conn.fetchrow("SELECT title, score, metrics, advice, findings FROM qa.code_reviews WHERE project_id=$1 AND status='done' "
+                                  "ORDER BY created_at DESC LIMIT 1", pid)
+        ch = await conn.fetchrow("""SELECT c.summary, c.narrative, c.diff, a.label from_label, b.label to_label FROM qa.change_reports c
+                                    JOIN qa.baselines a ON a.id=c.from_id JOIN qa.baselines b ON b.id=c.to_id
+                                    WHERE b.execution_id=$1 ORDER BY c.created_at DESC LIMIT 1""", execution_id)
+    from testpilot.services.baseline import _read
+    seen = set()
+    for ev in evs:
+        d = _read(ev["path"])
+        if not d:
+            continue
+        if ev["kind"] == "security":
+            for f in d:
+                k = (f["code"], f.get("where"))
+                if k not in seen:
+                    seen.add(k)
+                    sec.append(f)
+        elif ev["kind"] == "api":
+            for a in d:
+                if (a.get("ms_max") or 0) >= 1500:
+                    api_slow.append({**a, "case": ev["case_code"]})
+                if any(s.startswith("5") or s == "falha" for s in (a.get("status") or {})):
+                    api_err.append({**a, "case": ev["case_code"]})
+        elif ev["kind"] == "a11y":
+            for page, vs in (d.get("pages") or {}).items():
+                for v in vs:
+                    a11y.setdefault(v["id"], {"help": v.get("help"), "impact": v.get("impact"), "pages": set()})["pages"].add(page)
+    order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+    sec.sort(key=lambda f: order.get(f["severity"], 9))
+    recs = _recommendations(facts, sec, api_slow, api_err, a11y, rev, ch)
+    return {"project": dict(proj), "facts": facts, "security": sec[:60], "api_slow": api_slow[:30], "api_errors": api_err[:30],
+            "a11y": [{"id": k, **{**v, "pages": sorted(v["pages"])}} for k, v in a11y.items()][:40],
+            "code_review": dict(rev) if rev else None, "changes": dict(ch) if ch else None, "recommendations": recs}
+
+
+def _recommendations(facts, sec, api_slow, api_err, a11y, rev, ch) -> list[str]:
+    out = []
+    bad = [c for c in facts["casos"] if c["status"] in ("failed", "error")]
+    prod = [c for c in bad if c.get("categoria") == "product"]
+    if prod:
+        out.append(f"Abrir defeito para {len(prod)} falha(s) com sinal de produto: " + ", ".join(c["caso"] for c in prod[:6]) + ".")
+    blocked = [c for c in facts["casos"] if c["status"] == "blocked"]
+    if blocked:
+        out.append(f"{len(blocked)} caso(s) bloqueado(s): o fluxo ponta a ponta não foi verificado; não considerar como aprovado.")
+    if ch and (ch["summary"] or {}).get("regressions"):
+        out.append(f"Tratar {(ch['summary'] or {})['regressions']} regressão(ões) em relação a {ch['from_label']} antes de liberar a versão.")
+    if facts.get("comparacao_modos"):
+        out.append("Há diferença entre preenchimento direto e digitação de usuário real: revisar máscaras, eventos de teclado e validações no blur.")
+    if api_err:
+        out.append(f"Backend: {len(api_err)} endpoint(s) com erro 5xx ou falha de rede durante os testes.")
+    if api_slow:
+        out.append(f"Desempenho: {len(api_slow)} endpoint(s) acima de 1,5 s.")
+    hi = [s for s in sec if s["severity"] in ("critical", "high")]
+    if hi:
+        out.append("Segurança: " + "; ".join(dict.fromkeys(s["title"] for s in hi[:5])) + ".")
+    crit = [k for k, v in a11y.items() if v.get("impact") == "critical"]
+    if crit:
+        out.append(f"Acessibilidade: {len(crit)} regra(s) WCAG crítica(s) violada(s).")
+    if rev and (rev["score"] or 100) < 70:
+        out.append(f"Automação: nota {rev['score']}/100 na revisão de código; priorize esperas fixas e duplicação.")
+    if not out:
+        out.append("Nenhum problema relevante encontrado nesta execução.")
+    return out
+
+
+def render_consolidated(d: dict, by: str) -> str:
+    f = d["facts"]
+    s = f.get("resumo") or {}
+    st = {"passed": "passou", "failed": "falhou", "error": "erro", "blocked": "bloqueado", "skipped": "pulado"}
+    sev = {"critical": "crítica", "high": "alta", "medium": "média", "low": "baixa", "info": "info"}
+    rows_ = "".join(f"<tr><td class=m>{escape(c['caso'])}</td><td>{escape(c['titulo'] or '')}</td><td class='s {c['status']}'>"
+                    f"{'regressão' if c['regressao'] else st.get(c['status'], c['status'])}</td><td>{escape(c['passo_que_falhou'] or '')}</td>"
+                    f"<td>{escape((c['mensagem'] or '')[:220])}</td></tr>" for c in f["casos"])
+    ch = d.get("changes")
+    regs = "".join(f"<li><b>[{escape(x['layer'])}]</b> {escape(x['title'])} <span class=d>{escape(x.get('detail') or '')[:200]}</span></li>"
+                   for x in ((ch or {}).get("diff") or []) if x.get("regression"))[:20000]
+    secs = "".join(f"<tr><td>{sev.get(x['severity'], x['severity'])}</td><td>{escape(x['title'])}</td><td>{escape(x.get('detail', ''))}</td>"
+                   f"<td class=m>{escape(x.get('where', ''))}</td></tr>" for x in d["security"])
+    apis = "".join(f"<tr><td class=m>{escape(a['method'])} {escape(a['route'])}</td><td>{escape(json.dumps(a.get('status')))}</td>"
+                   f"<td>{a.get('ms_max') or '—'}</td><td>{escape(a['case'])}</td></tr>" for a in (d["api_errors"] + d["api_slow"])[:40])
+    a11 = "".join(f"<tr><td>{escape(a.get('impact') or '')}</td><td>{escape(a.get('help') or a['id'])}</td><td>{len(a['pages'])}</td></tr>" for a in d["a11y"])
+    recs = "".join(f"<li>{escape(r)}</li>" for r in d["recommendations"])
+    rv = d.get("code_review")
+    modes = "".join(f"<li>{escape(x['caso'])}: " + ", ".join(f"{escape(k)}={escape(str(v))}" for k, v in x.items() if k != "caso") + "</li>"
+                    for x in f.get("comparacao_modos") or [])
+    return f"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Relatório consolidado · {escape(f['execucao'])}</title>
+<style>body{{font:14px/1.5 Segoe UI,system-ui,sans-serif;color:#0b1324;margin:32px auto;max-width:1100px;padding:0 20px}}
+h1{{font-size:24px;margin:0}}h2{{font-size:17px;margin:28px 0 8px;border-bottom:2px solid #e3e8f0;padding-bottom:4px}}
+.k{{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin:16px 0}}.k div{{border:1px solid #e3e8f0;border-radius:10px;padding:10px 12px}}
+.k b{{display:block;font-size:22px}}table{{border-collapse:collapse;width:100%;font-size:13px}}td,th{{border-bottom:1px solid #e3e8f0;padding:6px 8px;text-align:left;vertical-align:top}}
+th{{background:#f5f7fb}}.m{{font-family:Consolas,monospace;font-size:12px}}.s.passed{{color:#0a7a4f}}.s.failed,.s.error{{color:#b42318}}.s.blocked{{color:#9a6700}}
+.d{{color:#4b5768}}.sub{{color:#4b5768}}pre{{white-space:pre-wrap;background:#f8fafc;border:1px solid #e3e8f0;border-radius:8px;padding:12px}}
+@media print{{body{{margin:0}}h2{{break-after:avoid}}tr{{break-inside:avoid}}}}</style></head><body>
+<div class=sub>Provixa.IA · relatório consolidado</div><h1>{escape(d['project']['name'])} · execução {escape(f['execucao'])}</h1>
+<div class=sub>Plano {escape(f.get('plano') or '—')} · build {escape(f.get('build') or '—')} · entrada {'usuário real' if f.get('modo_entrada') == 'human' else 'preenchimento direto'}
+ · gerado por {escape(by)} em {datetime.now():%d/%m/%Y %H:%M}</div>
+<div class=k><div>Casos<b>{s.get('total', 0)}</b></div><div>Passaram<b>{s.get('passed', 0)}</b></div><div>Falharam<b>{s.get('failed', 0)}</b></div>
+<div>Regressões<b>{s.get('regression', 0)}</b></div><div>Bloqueados<b>{s.get('blocked', 0)}</b></div></div>
+<h2>Recomendações</h2><ol>{recs}</ol>
+{f"<h2>O que mudou desde {escape(ch['from_label'])}</h2><pre>{escape(ch.get('narrative') or '')}</pre><ul>{regs}</ul>" if ch else ""}
+{f"<h2>Preenchimento direto × usuário real</h2><ul>{modes}</ul>" if modes else ""}
+<h2>Resultado por caso</h2><table><tr><th>Caso</th><th>Título</th><th>Resultado</th><th>Passo</th><th>Mensagem</th></tr>{rows_}</table>
+<h2>Backend e API</h2>{f"<table><tr><th>Endpoint</th><th>Status</th><th>Maior tempo (ms)</th><th>Caso</th></tr>{apis}</table>" if apis else "<p class=sub>Nenhum endpoint com erro ou lento.</p>"}
+<h2>Segurança (observação passiva)</h2>{f"<table><tr><th>Severidade</th><th>Achado</th><th>Detalhe</th><th>Onde</th></tr>{secs}</table>" if secs else "<p class=sub>Nenhum achado.</p>"}
+<h2>Acessibilidade (WCAG 2.2 AA, axe-core)</h2>{f"<table><tr><th>Impacto</th><th>Regra</th><th>Páginas</th></tr>{a11}</table>" if a11 else "<p class=sub>Sem violações registradas.</p>"}
+{f"<h2>Qualidade da automação</h2><p>Nota <b>{rv['score']}/100</b> · {escape(rv['title'])}</p><pre>{escape((rv.get('advice') or '')[:6000])}</pre>" if rv else ""}
+</body></html>"""
+
+
+@capability("reports.consolidated", permission="executions.read")
+async def reports_consolidated(ctx: Ctx, execution_id: int) -> dict:
+    """Relatório consolidado da execução: resultados, regressões e mudanças, backend/API, segurança, acessibilidade,
+    comparação dos modos de entrada, qualidade da automação e recomendações."""
+    async with connection() as conn:
+        pid = await conn.fetchval("SELECT project_id FROM run.executions WHERE id=$1", execution_id)
+    if not pid:
+        raise NotFound("execution_not_found", "Execução não encontrada")
+    ctx.require_project(pid)
+    d = await consolidated(execution_id)
+    d["facts"].pop("_project_id", None)
+    return d

@@ -29,7 +29,7 @@ def _py(s: str | None) -> str:
 def render_case(case: dict, plan_name: str, label: str) -> str:
     reqs = case.get("requirement_codes") or []
     lines = [
-        f"# Gerado pelo Orqion Provixa · {plan_name} {label} · {case['code']}",
+        f"# Gerado pelo Provixa.IA · {plan_name} {label} · {case['code']}",
         "# Não edite à mão: ajustes devem ser feitos no plano (o código é regenerado).",
         "import pytest",
         "",
@@ -70,7 +70,7 @@ def render_case(case: dict, plan_name: str, label: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-CONFTEST = '''# Gerado pelo Orqion Provixa. Fixtures fornecidas pelo pacote testpilot_kit (instalado nas máquinas de execução).
+CONFTEST = '''# Gerado pelo Provixa.IA. Fixtures fornecidas pelo pacote testpilot_kit (instalado nas máquinas de execução).
 pytest_plugins = ["testpilot_kit.pytest_plugin"]
 '''
 

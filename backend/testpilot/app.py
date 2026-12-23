@@ -31,7 +31,7 @@ log = logging.getLogger("testpilot")
 VERSION = "1.3.1"
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024          # fontes (documentos, vídeos curtos)
 MAX_EVIDENCE_BYTES = 300 * 1024 * 1024        # evidências do runner (vídeo/trace)
-EVIDENCE_KINDS = {"screenshot", "video", "log", "har", "trace", "dom", "json", "other"}
+EVIDENCE_KINDS = {"screenshot", "video", "log", "har", "trace", "dom", "json", "other", "a11y", "perf", "network", "console", "api", "security"}
 
 # CSP da interface: só scripts do próprio servidor; estilos inline do React; imagens de evidência via blob/data.
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
@@ -39,6 +39,11 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
        "form-action 'self'; frame-ancestors 'none'")
 # HTML gerado a partir de dados de teste (relatórios, evidências): isolado em origem opaca, sem scripts
 SANDBOX_CSP = "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'"
+# Trace Viewer do Playwright: aplicação estática com service worker e iframes das capturas de DOM (mesma origem).
+# Scripts das telas capturadas são removidos pelo próprio Trace Viewer; aqui só scripts do servidor ('self').
+TRACE_CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
+             "img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self' blob: data:; "
+             "frame-src 'self' blob:; frame-ancestors 'self'; object-src 'none'; base-uri 'none'; form-action 'none'")
 
 
 def jsonable(v: Any) -> Any:
@@ -77,6 +82,9 @@ async def current_principal(request: Request, authorization: str | None = Header
     path = request.url.path
     if "auth.mfa_pending" in p.permissions and not path.startswith("/api/auth/"):
         raise Unauthorized("mfa_required", "Confirme o código de verificação em duas etapas")
+    if "auth.password_change" in p.permissions and not (
+            path.startswith("/api/auth/") or path.removeprefix("/api/cap/") in identity.PASSWORD_CHANGE_ALLOWED):
+        raise Unauthorized("password_change_required", "Troque a senha temporária para continuar")
     if "auth.mfa_enroll" in p.permissions and not (
             path.startswith("/api/auth/") or path.removeprefix("/api/cap/") in identity.MFA_ENROLL_ALLOWED):
         raise Unauthorized("mfa_setup_required", "A política de segurança exige configurar a verificação em duas etapas")
@@ -157,6 +165,11 @@ def create_app(*, start_background: bool = True) -> FastAPI:
         await init_pool(s.database_url, s.db_pool_min, s.db_pool_max)
         license_manager.configure(s.license_public_key)
         await license_manager.refresh()
+        try:   # proxy/CAs definidos na tela Configurações > Rede (sobrepõem o arquivo de configuração)
+            from testpilot.services.netdiag import load_network_settings
+            await load_network_settings()
+        except Exception:  # noqa: BLE001
+            pass
         stop = asyncio.Event()
         tasks = []
         if start_background:
@@ -172,7 +185,7 @@ def create_app(*, start_background: bool = True) -> FastAPI:
     # documentação interativa da API só em modo desenvolvimento (em produção use /api/cap e o MCP)
     docs = {"docs_url": "/api/docs", "openapi_url": "/api/openapi.json"} if s.dev_mode else \
         {"docs_url": None, "redoc_url": None, "openapi_url": None}
-    app = FastAPI(title="Orqion Provixa", version=VERSION, lifespan=lifespan, **docs)
+    app = FastAPI(title="Provixa.IA", version=VERSION, lifespan=lifespan, **docs)
 
     @app.exception_handler(AppError)
     async def app_error(_: Request, e: AppError):
@@ -184,7 +197,10 @@ def create_app(*, start_background: bool = True) -> FastAPI:
         resp = await call_next(request)
         h = resp.headers
         h["X-Content-Type-Options"] = "nosniff"
-        h["X-Frame-Options"] = "DENY"
+        trace_viewer = request.url.path.startswith("/trace-viewer/")
+        h["X-Frame-Options"] = "SAMEORIGIN" if trace_viewer else "DENY"
+        if trace_viewer:
+            h["Content-Security-Policy"] = TRACE_CSP
         h["Referrer-Policy"] = "no-referrer"
         h["Cross-Origin-Opener-Policy"] = "same-origin"
         h["Cross-Origin-Resource-Policy"] = "same-origin"
@@ -255,6 +271,56 @@ def create_app(*, start_background: bool = True) -> FastAPI:
         login_limiter.hit("refresh:" + (client_ip(request) or "?"))
         (token,) = _need(_body_dict(body), "refresh_token")
         return await identity.refresh_session(token)
+
+    # ---------- SSO (OpenID Connect / Keycloak) e convites ----------
+    from testpilot.services import sso as sso_svc
+    from fastapi.responses import RedirectResponse
+
+    def _base(request: Request) -> str:
+        return f"{request.url.scheme}://{request.headers.get('host') or request.url.netloc}"
+
+    @app.get("/api/auth/sso/config")
+    async def sso_config():
+        return await sso_svc.public_config()
+
+    @app.get("/api/auth/sso/start")
+    async def sso_start(request: Request, invite: str | None = None):
+        login_limiter.hit("sso:" + (client_ip(request) or "?"))
+        try:
+            return RedirectResponse(await sso_svc.start(_base(request), invite), status_code=302)
+        except AppError as e:
+            return RedirectResponse(f"/#/entrar?erro={e.code}", status_code=302)
+
+    @app.get("/api/auth/sso/callback")
+    async def sso_callback(request: Request, code: str | None = None, state: str | None = None, error: str | None = None,
+                           error_description: str | None = None):
+        from urllib.parse import quote
+        if error or not code or not state:
+            return RedirectResponse(f"/#/entrar?erro=sso&detalhe={quote((error_description or error or 'cancelado')[:200])}", status_code=302)
+        try:
+            return RedirectResponse(await sso_svc.callback(_base(request), code, state, client_ip(request)), status_code=302)
+        except AppError as e:
+            return RedirectResponse(f"/#/entrar?erro={e.code}&detalhe={quote(e.message[:200])}", status_code=302)
+        except Exception as e:  # noqa: BLE001 - assinatura/validação do id_token
+            log.warning("sso callback: %s", e)
+            return RedirectResponse(f"/#/entrar?erro=sso_invalid&detalhe={quote('Resposta do provedor inválida')}", status_code=302)
+
+    @app.post("/api/auth/sso/exchange")
+    async def sso_exchange(body: dict, request: Request):
+        login_limiter.hit("ssox:" + (client_ip(request) or "?"))
+        (code,) = _need(_body_dict(body), "code")
+        return await sso_svc.exchange(code, client_ip(request), (request.headers.get("user-agent") or "")[:400])
+
+    @app.get("/api/auth/invite/{token}")
+    async def invite_get(token: str, request: Request):
+        login_limiter.hit("inv:" + (client_ip(request) or "?"))
+        return jsonable(await sso_svc.invite_info(token))
+
+    @app.post("/api/auth/invite/accept")
+    async def invite_accept(body: dict, request: Request):
+        login_limiter.hit("inv:" + (client_ip(request) or "?"))
+        token, password = _need(_body_dict(body), "token", "password")
+        return await sso_svc.invite_accept(token, str(_body_dict(body).get("display_name") or ""), password, client_ip(request))
 
     @app.post("/api/auth/logout")
     async def logout(p: Principal = Depends(current_principal)):
@@ -327,6 +393,10 @@ def create_app(*, start_background: bool = True) -> FastAPI:
         jobs = await queue.lease(target="runner", worker=m["code"], capabilities=m["capabilities"],
                                  limit=max(0, int(body.get("slots", 1))), lease_seconds=s.runner_lease_seconds)
         agent_cfg = None
+        evidence_cfg = None
+        if jobs:
+            async with connection() as conn:
+                evidence_cfg = await conn.fetchval("SELECT value FROM core.settings WHERE key='evidence'") or {}
         for j in jobs:
             if j["payload"].get("mode") == "agent":
                 license_manager.ensure_module("agents")
@@ -336,6 +406,7 @@ def create_app(*, start_background: bool = True) -> FastAPI:
         extra = {"guardrails": agent_cfg, "engine": (agent_cfg or {}).get("engine", "builtin")} if agent_cfg is not None else {}
         return jsonable({"jobs": [{"id": j["id"], "kind": j["kind"], "attempt": j["attempts"], **j["payload"],
                                    **(extra if j["payload"].get("mode") == "agent" else {}),
+                                   "evidence": evidence_cfg or {},
                                    "modules": license_manager.current.claims.modules} for j in jobs]})
 
     @app.post("/api/runner/jobs/{job_id}/extend")
@@ -408,8 +479,9 @@ def create_app(*, start_background: bool = True) -> FastAPI:
         dest.parent.mkdir(parents=True, exist_ok=True)
         data = await _read_limited(file, MAX_EVIDENCE_BYTES)
         dest.write_bytes(data)
+        # hash no recebimento: o pacote de evidências confere depois que o arquivo não mudou (cadeia de custódia)
         await handle_runner_event(m["id"], {"type": "evidence", "case_run_id": case_run_id, "kind": kind, "path": str(dest),
-                                            "size_bytes": len(data)})
+                                            "size_bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
         return {"path": str(dest)}
 
     @app.post("/api/runner/map_result")
@@ -516,6 +588,78 @@ def create_app(*, start_background: bool = True) -> FastAPI:
         await record(ctx, action="reports.exported", target_kind="report", target_id=kind, project_id=project_id,
                      details={"format": format, "rows": rep["count"], "from": rep["from"], "to": rep["to"]})
         return Response(data, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    # ---------- evidências: links assinados, documento, pacote e Trace Viewer ----------
+    @app.get("/api/ev/{token}/{name}")
+    async def evidence_link(token: str, name: str):
+        """Arquivo de evidência por link assinado (1 h, um arquivo). Usado por <img>, <video> e pelo Trace Viewer."""
+        from testpilot.services.admin import root_dir
+        from testpilot.services.evidence import verify_token
+        license_manager.ensure_active()
+        f = Path(verify_token(token)).resolve()
+        root = (await root_dir()).resolve()
+        if root not in f.parents or not f.is_file():
+            raise Forbidden("path_denied", "Arquivo fora do diretório raiz")
+        resp = FileResponse(f, headers={"Cache-Control": "private, max-age=3600"})
+        if f.suffix.lower() in (".html", ".htm", ".svg", ".xml", ".xhtml"):
+            resp.headers["Content-Security-Policy"] = SANDBOX_CSP
+            resp.headers["Content-Disposition"] = f'attachment; filename="{f.name}"'
+        return resp
+
+    async def _case_access(case_run_id: int, p: Principal) -> Ctx:
+        license_manager.ensure_active()
+        ctx = Ctx(principal=p)
+        ctx.require("executions.read")
+        async with connection() as conn:
+            pid = await conn.fetchval("SELECT project_id FROM run.case_runs WHERE id=$1", case_run_id)
+        if pid is None:
+            raise AppError("case_run_not_found", "Caso não encontrado", status=404)
+        ctx.require_project(pid)
+        return ctx
+
+    @app.get("/api/evidence/case/{case_run_id}/document.html", response_class=HTMLResponse)
+    async def evidence_document(case_run_id: int, p: Principal = Depends(current_principal)):
+        from testpilot.services.evidence import document_html
+        await _case_access(case_run_id, p)
+        # sem scripts; imagens embutidas (data:) — pronto para imprimir ou salvar em PDF
+        return HTMLResponse(await document_html(case_run_id, p.display),
+                            headers={"Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'"})
+
+    @app.get("/api/reports/consolidated/{execution_id}.html", response_class=HTMLResponse)
+    async def report_consolidated(execution_id: int, p: Principal = Depends(current_principal)):
+        from testpilot.services.insights import consolidated, render_consolidated
+        license_manager.ensure_active()
+        ctx = Ctx(principal=p)
+        ctx.require("executions.read")
+        async with connection() as conn:
+            pid = await conn.fetchval("SELECT project_id FROM run.executions WHERE id=$1", execution_id)
+        if pid is None:
+            raise AppError("execution_not_found", "Execução não encontrada", status=404)
+        ctx.require_project(pid)
+        d = await consolidated(execution_id)
+        return HTMLResponse(render_consolidated(d, p.display),
+                            headers={"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"})
+
+    @app.get("/api/evidence/case/{case_run_id}/package.zip")
+    async def evidence_package(case_run_id: int, p: Principal = Depends(current_principal)):
+        from testpilot.services.audit import record
+        from testpilot.services.evidence import build_package
+        ctx = await _case_access(case_run_id, p)
+        data, name = await build_package(case_run_id, p.display)
+        await record(ctx, action="evidence.package", target_kind="case_run", target_id=str(case_run_id))
+        return Response(data, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    @app.get("/trace-viewer/{path:path}", include_in_schema=False)
+    async def trace_viewer(path: str):
+        from testpilot.services.evidence import trace_viewer_dir
+        d = trace_viewer_dir()
+        if d is None:
+            return HTMLResponse("<h1>Trace Viewer indisponível</h1><p>Instale o runner (Playwright) neste servidor ou defina "
+                                "TP_TRACE_VIEWER_DIR.</p>", status_code=404)
+        f = (d / (path or "index.html")).resolve()
+        if f != d.resolve() and d.resolve() not in f.parents or not f.is_file():
+            f = d / "index.html"
+        return FileResponse(f, headers={"Cache-Control": "no-cache"} if f.suffix == ".html" else None)
 
     @app.get("/api/executions/{code}/report.html", response_class=HTMLResponse)
     async def report(code: str, p: Principal = Depends(current_principal)):

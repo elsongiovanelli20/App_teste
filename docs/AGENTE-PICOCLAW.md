@@ -1,4 +1,4 @@
-# Agente PicoClaw (opcional) · Orqion Provixa 1.2.1
+# Agente PicoClaw (opcional) · Provixa.IA 1.2.1
 
 ## O que é e quando vale a pena
 O [PicoClaw](https://github.com/sipeed/picoclaw) (MIT, binário Go, pré-1.0) é um **orquestrador de agente**: um laço

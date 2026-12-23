@@ -77,6 +77,8 @@ _PROJECT_OF: dict[str, str] = {
     "signature_id": "SELECT project_id FROM run.failure_signatures WHERE id=$1",
     "quarantine_id": "SELECT project_id FROM run.quarantine WHERE id=$1",
     "channel_id": "SELECT project_id FROM core.notification_channels WHERE id=$1",
+    "area_id": "SELECT project_id FROM core.scope_areas WHERE id=$1",
+    "environment_id": "SELECT project_id FROM core.environments WHERE id=$1",
 }
 # parâmetros com o mesmo nome mas outro significado em capacidades específicas
 _PROJECT_OF_BY_CAP: dict[tuple[str, str], str] = {
@@ -85,7 +87,7 @@ _PROJECT_OF_BY_CAP: dict[tuple[str, str], str] = {
     ("executions.get", "code"): "SELECT project_id FROM run.executions WHERE code=$1",
 }
 # capacidades que já filtram listas pelo escopo do usuário (podem ser chamadas sem project_id)
-SCOPE_AWARE = {"projects.list", "executions.list", "plans.list", "reports.query"}
+SCOPE_AWARE = {"projects.list", "executions.list", "plans.list", "reports.query", "evidence.list", "analytics.overview"}
 
 
 async def _enforce_scope(cap: "Capability", ctx: Ctx, kwargs: dict[str, Any]) -> None:

@@ -13,7 +13,7 @@ from .format import MODULES
 
 def run(iss: Issuer) -> None:
     root = tk.Tk()
-    root.title("Orqion Provixa · Gerador de licenças")
+    root.title("Provixa.IA · Gerador de licenças")
     root.geometry("860x700")
     root.minsize(760, 620)
     style = ttk.Style(root)
@@ -112,7 +112,7 @@ def run(iss: Issuer) -> None:
         if not last:
             return
         p = filedialog.asksaveasfilename(defaultextension=".lic", initialfile=f"{last['customer'].replace(' ', '_')}.lic",
-                                         filetypes=[("Licença Orqion Provixa", "*.lic")])
+                                         filetypes=[("Licença Provixa.IA", "*.lic")])
         if p:
             write_lic_file(Path(p), last)
 
@@ -146,7 +146,7 @@ def run(iss: Issuer) -> None:
     # ---------- chave pública ----------
     h = ttk.Frame(nb, padding=14)
     nb.add(h, text="Chave pública")
-    ttk.Label(h, text="Configure no servidor Orqion Provixa (instalador ou TP_LICENSE_PUBLIC_KEY):").pack(anchor="w")
+    ttk.Label(h, text="Configure no servidor Provixa.IA (instalador ou TP_LICENSE_PUBLIC_KEY):").pack(anchor="w")
     t = tk.Text(h, height=4, font=("Consolas", 10))
     t.insert("1.0", iss.public_key_b64())
     t.pack(fill="x", pady=8)

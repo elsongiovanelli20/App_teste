@@ -45,6 +45,12 @@ class Settings(BaseSettings):
     license_public_key: str = ""
     license_check_seconds: int = 60
 
+    # rede corporativa: proxy de saída, exceções e CAs adicionais (.pem); o repositório do Windows já é usado
+    proxy: str = ""
+    no_proxy: str = ""
+    ca_bundle: str = ""
+    system_trust: bool = True
+
     runner_lease_seconds: int = 120
     dev_mode: bool = False
 

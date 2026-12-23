@@ -1,4 +1,4 @@
-﻿# Orqion Provixa - instalação do SERVIDOR (API + MCP + interface web + worker + agendador)
+﻿# Provixa.IA - instalação do SERVIDOR (API + MCP + interface web + worker + agendador)
 # Windows 10/11 ou Windows Server 2016+. Execute como Administrador (o Setup.exe já faz isso).
 param(
     [int]$Port = 8470,
@@ -20,7 +20,7 @@ if ($RootDir) { New-Item -ItemType Directory -Force -Path $RootDir | Out-Null }
 $log = Join-Path $Data "instalacao-servidor.log"
 Start-Transcript -Path $log -Append | Out-Null
 
-Write-Host "Orqion Provixa - instalação do servidor" -ForegroundColor White
+Write-Host "Provixa.IA - instalação do servidor" -ForegroundColor White
 if ($upgrade) { Write-Host "Atualização: mantendo banco, licença, cofre e configuração de $Data" -ForegroundColor White }
 Remove-LegacyInstall
 
@@ -127,7 +127,7 @@ Write-Step "7/8 Serviço (tarefa agendada que sobe com o Windows e reinicia se c
 Register-TPTask -Name $TaskServer -Exe "$Install\venv-server\Scripts\python.exe" -Arguments "-m testpilot serve" -WorkDir "$Install\app\backend"
 Start-ScheduledTask -TaskName $TaskServer
 if ($ListenOnNetwork) {
-    New-NetFirewallRule -DisplayName "Orqion Provixa ($Port)" -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow -ErrorAction SilentlyContinue | Out-Null
+    New-NetFirewallRule -DisplayName "Provixa.IA ($Port)" -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow -ErrorAction SilentlyContinue | Out-Null
     Write-Ok "Porta $Port liberada no firewall"
 }
 $ok = $false
@@ -136,9 +136,11 @@ if (-not $ok) { Write-Warn2 "O servidor ainda não respondeu. Veja o Agendador d
 
 Write-Step "8/8 Atalhos"
 $url = "http://localhost:$Port/"
-New-Shortcut "$env:Public\Desktop\Orqion Provixa.lnk" "$env:SystemRoot\explorer.exe" $url -Icon "$Install\scripts\provixa.ico"
-New-Item -ItemType Directory -Force -Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Orqion Provixa" | Out-Null
-New-Shortcut "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Orqion Provixa\Orqion Provixa.lnk" "$env:SystemRoot\explorer.exe" $url  -Icon "$Install\scripts\provixa.ico"
+Remove-Item "$env:Public\Desktop\Orqion Provixa.lnk", "$env:Public\Desktop\Navegador de testes (Orqion).lnk" -ErrorAction SilentlyContinue
+Remove-Item "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Orqion Provixa" -Recurse -ErrorAction SilentlyContinue
+New-Shortcut "$env:Public\Desktop\Provixa.IA.lnk" "$env:SystemRoot\explorer.exe" $url -Icon "$Install\scripts\provixa.ico"
+New-Item -ItemType Directory -Force -Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Provixa.IA" | Out-Null
+New-Shortcut "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Provixa.IA\Provixa.IA.lnk" "$env:SystemRoot\explorer.exe" $url  -Icon "$Install\scripts\provixa.ico"
 Push-Location "$Install\app\backend"
 $code = (& "$Install\venv-server\Scripts\python.exe" -m testpilot installation-code).Trim()
 Pop-Location

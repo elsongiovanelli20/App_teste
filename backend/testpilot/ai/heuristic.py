@@ -206,9 +206,24 @@ def judge(case: dict, result: dict, rules: list[str]) -> dict:
     if status == "passed" and result.get("autocorrected"):
         return {"decision": "acceptable", "confidence": 0.86,
                 "rationale": "Passou após localizar o elemento por estratégia alternativa (seletor original quebrou)."}
+    q = result.get("quality") or {}
     if status == "passed":
-        conf = 0.93 if case.get("expected") else 0.8
-        txt = "Todos os passos e verificações passaram."
+        # passou nos passos, mas o app mostrou sinais de defeito: não é aceite automático
+        issues = []
+        if q.get("console_errors"):
+            issues.append(f"{q['console_errors']} erro(s) de JavaScript na página")
+        if q.get("http_errors") or (q.get("api") or {}).get("errors_5xx"):
+            issues.append(f"{q.get('http_errors') or q['api']['errors_5xx']} resposta(s) 5xx da API")
+        if (q.get("security") or {}).get("high") or (q.get("security") or {}).get("critical"):
+            issues.append("achado de segurança alto")
+        if issues:
+            return {"decision": "uncertain", "confidence": 0.55,
+                    "rationale": "Os passos passaram, mas houve " + "; ".join(issues) + ". Confira as evidências antes de aceitar."}
+        conf = 0.9 if case.get("expected") else 0.7
+        if not case.get("expected"):
+            conf = 0.7
+        txt = "Todos os passos e verificações passaram." + ("" if case.get("expected") else
+                                                             " O caso não tem resultado esperado explícito: confiança menor.")
         if rules:
             txt += f" Regras de aceitação do projeto consideradas: {len(rules)}."
         return {"decision": "acceptable", "confidence": conf, "rationale": txt}

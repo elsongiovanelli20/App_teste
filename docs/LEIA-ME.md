@@ -1,4 +1,4 @@
-# Orqion Provixa 1.2: instalação e primeira licença
+# Provixa.IA 1.2: instalação e primeira licença
 
 Dois instaladores:
 
@@ -23,7 +23,7 @@ Rode o novo Setup com a opção **Servidor** marcada. A migração de banco é a
 
 Rode o `OrqionProvixa-Setup-1.2.0.exe` com a opção **Servidor** marcada. Ele detecta a versão 1.0 e faz assim:
 - para e remove as tarefas antigas (*TestPilot AI Servidor/Runner*);
-- instala o programa em `C:\Program Files\Orqion Provixa`;
+- instala o programa em `C:\Program Files\Provixa.IA`;
 - **mantém** banco, licença, cofre, usuários, projetos e o diretório raiz. A configuração continua em `C:\ProgramData\TestPilot`;
 - remove a pasta antiga do programa, quando não há runner antigo configurado nela.
 
@@ -47,7 +47,7 @@ O gerador de licenças continua usando as mesmas chaves (`%APPDATA%\TestPilotLic
 Para runners em outras máquinas acessarem o servidor, reinstale com acesso pela rede:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "C:\Program Files\Orqion Provixa\scripts\install-server.ps1" -ListenOnNetwork
+powershell -ExecutionPolicy Bypass -File "C:\Program Files\Provixa.IA\scripts\install-server.ps1" -ListenOnNetwork
 ```
 
 ## Passo 3: gerar o seu token
@@ -64,8 +64,8 @@ Depois clique em **Gerar chave** e use **Copiar** ou **Salvar arquivo .lic**.
 **Pela linha de comando:**
 
 ```bat
-"C:\Program Files\Orqion Provixa Gerador de Licencas\tplicgen.cmd" modules
-"C:\Program Files\Orqion Provixa Gerador de Licencas\tplicgen.cmd" issue --customer "Minha Empresa" --fingerprint TPA-XXXX-XXXX-XXXX-XXXX --days 365 --modules all --max-users 25 --max-agents 5 --out minha-empresa.lic
+"C:\Program Files\Provixa.IA Gerador de Licencas\tplicgen.cmd" modules
+"C:\Program Files\Provixa.IA Gerador de Licencas\tplicgen.cmd" issue --customer "Minha Empresa" --fingerprint TPA-XXXX-XXXX-XXXX-XXXX --days 365 --modules all --max-users 25 --max-agents 5 --out minha-empresa.lic
 ```
 
 Opções:
@@ -89,7 +89,7 @@ Módulos: `core` (sempre incluído), `scripts`, `agents`, `code_analysis`, `visu
 2. Na máquina de execução, rode o Setup e marque só **Runner**. Ou, se o servidor já estiver instalado nela, rode:
 
    ```powershell
-   powershell -ExecutionPolicy Bypass -File "C:\Program Files\Orqion Provixa\scripts\install-runner.ps1" -Server http://SERVIDOR:8470 -Token tpm_... -Slots 2
+   powershell -ExecutionPolicy Bypass -File "C:\Program Files\Provixa.IA\scripts\install-runner.ps1" -Server http://SERVIDOR:8470 -Token tpm_... -Slots 2
    ```
 
 3. Instale o runner **na conta do Windows que vai rodar os testes**. Ele sobe quando esse usuário entra no Windows, porque testes de apps desktop (UI Automation) e o navegador logado do usuário precisam de uma sessão interativa. Para um runner sempre disponível, use uma conta dedicada com login automático.
@@ -121,17 +121,17 @@ O app não resolve CAPTCHAs de produção por IA.
 
 | O quê | Onde |
 |---|---|
-| Programa | `C:\Program Files\Orqion Provixa` |
+| Programa | `C:\Program Files\Provixa.IA` |
 | Configuração (DSN, segredo JWT, chave pública) | `C:\ProgramData\OrqionProvixa\testpilot.env` (só administradores) |
 | Cofre (chave mestra protegida por DPAPI) | `C:\ProgramData\OrqionProvixa\` |
 | Evidências, logs, relatórios, código gerado | diretório raiz (padrão `C:\OrqionProvixa`, alterável em Parametrização → Geral e diretórios) |
 | Logs de instalação e do runner | `C:\ProgramData\OrqionProvixa\*.log` |
-| Inicialização automática | Agendador de Tarefas: *Orqion Provixa Servidor* (SYSTEM, na inicialização) e *Orqion Provixa Runner* (ao entrar) |
+| Inicialização automática | Agendador de Tarefas: *Provixa.IA Servidor* (SYSTEM, na inicialização) e *Provixa.IA Runner* (ao entrar) |
 | MCP (todas as funções) | `http://SERVIDOR:8470/mcp` com `Authorization: Bearer tpk_...` (token criado em Usuários e acesso → Tokens de API) |
 
 ## Desinstalar
 
-Use **Configurações do Windows → Aplicativos → Orqion Provixa → Desinstalar**. O banco PostgreSQL, o diretório raiz e as chaves do gerador são mantidos de propósito.
+Use **Configurações do Windows → Aplicativos → Provixa.IA → Desinstalar**. O banco PostgreSQL, o diretório raiz e as chaves do gerador são mantidos de propósito.
 
 ## Limitações conhecidas desta versão
 

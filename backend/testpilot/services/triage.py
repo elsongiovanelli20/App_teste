@@ -65,6 +65,10 @@ CATEGORIES = {
     "unknown": "A analisar",
 }
 _CLASS_RULES = [
+    # sinais do próprio app vêm antes de "timeout": um erro de JavaScript ou um 5xx da API que trava a tela é defeito do
+    # produto, mesmo que o sintoma no teste seja "tempo esgotado" ou "elemento não encontrado"
+    ("product", re.compile(r"\[erro de javascript|\[api respondeu 5\d\d|pageerror|typeerror|referenceerror|cannot read propert|"
+                           r"is not a function|is not defined|uncaught", re.I)),
     ("environment", re.compile(r"timeout|timed out|tempo (limite|esgotado)|err_|net::|connection (refused|reset)|econn|"
                                r"dns|502|503|504|bad gateway|service unavailable|certificate|ssl|navegador fechou|"
                                r"target closed|browser has been closed|sem resposta|indispon", re.I)),
@@ -95,6 +99,7 @@ async def record_case_result(conn, cr: dict, status: str, error: dict | None) ->
                                           "ORDER BY ord DESC, id DESC LIMIT 1", cr["id"])
         msg = (error or {}).get("message") or (failed_step["message"] if failed_step else "") or ""
         title, sig = signature_of(msg, failed_step["name"] if failed_step else None)
+        msg = msg + await _app_signals(conn, cr["id"])
         sig_id = await conn.fetchval(
             """INSERT INTO run.failure_signatures (project_id, signature, title, step_name, sample_message, occurrences,
                                                   first_execution_id, last_execution_id)
@@ -104,6 +109,20 @@ async def record_case_result(conn, cr: dict, status: str, error: dict | None) ->
                RETURNING id""", cr["project_id"], sig, title, (failed_step["name"] if failed_step else None),
             msg[:2000], cr["execution_id"])
     await conn.execute("UPDATE run.case_runs SET failure_signature_id=$2, quarantined=$3 WHERE id=$1", cr["id"], sig_id, bool(q))
+
+
+async def _app_signals(conn, case_run_id: int) -> str:
+    """Erros de JavaScript e respostas 5xx registrados nos passos: a causa provável quando o sintoma é timeout."""
+    out = []
+    for d in await conn.fetch("SELECT details FROM run.step_runs WHERE case_run_id=$1 AND details <> '{}'::jsonb ORDER BY ord", case_run_id):
+        det = d["details"] or {}
+        for c in det.get("console") or []:
+            if c.get("type") in ("pageerror", "error") and len(out) < 3:
+                out.append(f"[erro de JavaScript na página: {str(c.get('text'))[:180]}]")
+        for n in det.get("network") or []:
+            if (n.get("status") or 0) >= 500 and len(out) < 5:
+                out.append(f"[API respondeu {n['status']}: {n.get('method')} {str(n.get('url'))[:120]}]")
+    return (" " + " ".join(dict.fromkeys(out))) if out else ""
 
 
 # ---------------- grupos de falha ----------------
@@ -248,7 +267,7 @@ async def triage_defect_draft(ctx: Ctx, signature_id: int, execution_id: int | N
         lines.append(f"*Parecer da IA:* {verdict}")
     if link:
         lines += ["", f"*Evidências (prints, vídeo, logs):* {link}"]
-    lines += ["", "_Aberto pelo Orqion Provixa._"]
+    lines += ["", "_Aberto pelo Provixa.IA._"]
     title = f"[{e['project_key']}] {s['step_name'] + ': ' if s['step_name'] else ''}{s['title']}"[:240]
     return {"signature_id": signature_id, "title": title, "description": "\n".join(lines), "category": category,
             "category_label": CATEGORIES[category], "diagnosis": diag, "link": link,

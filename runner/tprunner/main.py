@@ -34,7 +34,8 @@ def load_config() -> dict:
         cfg = json.loads(f.read_text(encoding="utf-8-sig"))
     env = {"server": "TP_SERVER", "token": "TP_RUNNER_TOKEN", "slots": "TP_SLOTS", "work_dir": "TP_WORK_DIR",
            "browser_mode": "TP_BROWSER_MODE", "profile_dir": "TP_BROWSER_PROFILE_DIR", "cdp_url": "TP_CDP_URL",
-           "browser_channel": "TP_BROWSER_CHANNEL", "browser_executable": "TP_BROWSER_EXECUTABLE", "headless": "TP_HEADLESS"}
+           "browser_channel": "TP_BROWSER_CHANNEL", "browser_executable": "TP_BROWSER_EXECUTABLE", "headless": "TP_HEADLESS",
+           "proxy": "TP_PROXY", "no_proxy": "TP_NO_PROXY", "ca_bundle": "TP_CA_BUNDLE", "system_trust": "TP_SYSTEM_TRUST"}
     for k, e in env.items():
         if os.environ.get(e):
             cfg[k] = os.environ[e]
@@ -156,7 +157,7 @@ class Runner:
 
     # ---------- laço principal ----------
     def run_forever(self) -> None:
-        print(f"Orqion Provixa runner {VERSION} · {socket.gethostname()} · capacidades: {', '.join(self.caps)}")
+        print(f"Provixa.IA runner {VERSION} · {socket.gethostname()} · capacidades: {', '.join(self.caps)}")
         threading.Thread(target=self._hb_loop, daemon=True).start()
         while not self.stop.is_set():
             free = self.slots - len(self.active)
@@ -191,15 +192,32 @@ class Runner:
                 pass
 
     def job_env(self, job: dict) -> dict:
-        """Headers de liberação do ambiente de teste (o valor vem do cofre do servidor só para este trabalho)."""
-        if not job.get("bypass_header") or not job.get("bypass_secret_id"):
-            return {}
-        try:
-            v = self.post("/api/runner/secret", json={"job_id": job["id"], "secret_id": job["bypass_secret_id"]})["value"]
-            return {"TP_EXTRA_HEADERS": json.dumps({job["bypass_header"]: v})}
-        except Exception as e:  # noqa: BLE001
-            print("bypass indisponível:", e)
-            return {}
+        """Ambiente do caso: política de evidências do servidor, credencial do ambiente e header de liberação.
+        Os valores secretos vêm do cofre do servidor só para este trabalho e só existem no processo do teste."""
+        env: dict[str, str] = {}
+        ev = job.get("evidence") or {}
+        for key, var in (("trace", "TP_TRACE"), ("console", "TP_CONSOLE"), ("network", "TP_NETWORK"), ("a11y", "TP_A11Y"),
+                         ("perf", "TP_PERF"), ("mask_sensitive", "TP_MASK"), ("video", "TP_VIDEO")):
+            if key in ev:
+                env[var] = "1" if ev[key] else "0"
+        if ev.get("mask_selectors"):
+            env["TP_MASK_SELECTORS"] = json.dumps(ev["mask_selectors"])
+        env["TP_CASE_CODE"] = str(job.get("case_code") or "")
+        env["TP_INPUT_MODE"] = str(job.get("input_mode") or "fast")
+        if job.get("credential_secret_id"):
+            try:
+                v = self.post("/api/runner/secret", json={"job_id": job["id"], "secret_id": job["credential_secret_id"]})["value"]
+                user, pw = parse_credential(v)
+                env["TP_CRED_USER"], env["TP_CRED_PASS"] = user, pw
+            except Exception as e:  # noqa: BLE001
+                print("credencial indisponível:", e)
+        if job.get("bypass_header") and job.get("bypass_secret_id"):
+            try:
+                v = self.post("/api/runner/secret", json={"job_id": job["id"], "secret_id": job["bypass_secret_id"]})["value"]
+                env["TP_EXTRA_HEADERS"] = json.dumps({job["bypass_header"]: v})
+            except Exception as e:  # noqa: BLE001
+                print("bypass indisponível:", e)
+        return env
 
     def watch_human(self, cr: int, events_file: Path, done: threading.Event) -> None:
         """Acompanha pedidos de intervenção humana (ex.: CAPTCHA com chave real) e abre a aprovação no servidor."""
@@ -328,7 +346,7 @@ class Runner:
                         ev = json.loads(ln)
                     except ValueError:
                         continue
-                    if ev["type"] in ("step", "log"):
+                    if ev["type"] in ("step", "log", "case_quality"):
                         batch.append(ev)
                     elif ev["type"] == "case_result":
                         result = ev
@@ -367,8 +385,47 @@ class Runner:
                       "error": {"message": result.get("message")} if status in ("failed", "error") else None}])
 
 
+def parse_credential(v: str) -> tuple[str, str]:
+    """Credencial do ambiente: JSON {"usuario","senha"}, "usuario:senha", "usuario / senha" ou duas linhas.
+    Rótulos como "user:", "login:", "senha:" são aceitos."""
+    v = (v or "").strip()
+    try:
+        d = json.loads(v)
+        if isinstance(d, dict):
+            u = d.get("usuario") or d.get("user") or d.get("login") or d.get("email") or ""
+            return str(u), str(d.get("senha") or d.get("password") or d.get("pass") or "")
+    except ValueError:
+        pass
+    import re as _re
+    lab = _re.compile(r"^\s*(usu[aá]rio|user(name)?|login|e-?mail|senha|password|pass)\s*[:=]\s*", _re.I)
+    lines = [ln for ln in _re.split(r"[\r\n]+", v) if ln.strip()]
+    if len(lines) >= 2:
+        vals = {}
+        for ln in lines:
+            m = lab.match(ln)
+            k = (m.group(1).lower() if m else "")
+            val = lab.sub("", ln).strip()
+            vals["pw" if k.startswith(("senha", "pass")) else "user" if k else ("user" if "user" not in vals else "pw")] = val
+        return vals.get("user", ""), vals.get("pw", "")
+    for sep in (" / ", "|", " "):
+        if sep in v:
+            a, b = v.split(sep, 1)
+            return lab.sub("", a).strip(), lab.sub("", b).strip()
+    if ":" in v and "@" in v.split(":", 1)[0]:
+        a, b = v.split(":", 1)
+        return a.strip(), b.strip()
+    return "", v
+
+
 def main() -> None:
     cfg = load_config()
+    from tprunner import netcfg
+    net = netcfg.apply(proxy=cfg.get("proxy") or None, no_proxy=cfg.get("no_proxy") or None,
+                       ca_bundle=cfg.get("ca_bundle") or None, system_trust=str(cfg.get("system_trust", "1")) not in ("0", "false"))
+    if cfg.get("ca_bundle"):
+        os.environ["TP_CA_BUNDLE"] = cfg["ca_bundle"]
+    print(f"rede: certificados do Windows {'ativos' if net['system_trust'] else 'INATIVOS (' + str(net['error']) + ')'}"
+          f"{' · proxy ' + net['proxy'] if net['proxy'] else ''}{' · CAs extras ' + net['ca_bundle'] if net['ca_bundle'] else ''}")
     if not cfg.get("server") or not cfg.get("token"):
         sys.exit("Configure TP_SERVER e TP_RUNNER_TOKEN (ou runner.json).")
     Runner(cfg).run_forever()

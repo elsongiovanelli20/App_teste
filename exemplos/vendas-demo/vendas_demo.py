@@ -1,4 +1,4 @@
-"""Vendas Demo — app local para testar o Orqion Provixa.
+"""Vendas Demo — app local para testar o Provixa.IA.
 
 Login + 4 telas (Clientes, Pedidos, Agenda, Perfil) com campos variados e API JSON.
 Rodar:  python vendas_demo.py   (abre em http://127.0.0.1:8090)

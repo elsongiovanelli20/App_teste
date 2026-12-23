@@ -1,6 +1,8 @@
 """Execuções: disparo (manual, agenda, Git, PR, BPM, release), fila para os runners, eventos, regressão e relatório."""
 from __future__ import annotations
 
+import json
+
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -33,8 +35,21 @@ def _requires(case: dict, mode: str, app_type: str = "web") -> list[str]:
 async def start_execution(ctx: Ctx, *, plan_id: int, version_id: int | None = None, mode: str | None = None,
                           case_codes: list[str] | None = None, trigger: str = "manual", trigger_ref: dict | None = None,
                           environment: str | None = None, priority: int | None = None, schedule_id: int | None = None,
-                          build_label: str | None = None, allow_review: bool = False) -> dict:
+                          build_label: str | None = None, allow_review: bool = False, input_mode: str = "fast",
+                          pair_of: int | None = None) -> dict:
     from testpilot.services.codegen import build_artifact
+
+    if input_mode == "both":
+        # duas execuções iguais, uma por modo de entrada; a segunda aponta para a primeira (e vice-versa)
+        kw = dict(plan_id=plan_id, version_id=version_id, mode=mode, case_codes=case_codes, trigger=trigger, trigger_ref=trigger_ref,
+                  environment=environment, priority=priority, schedule_id=schedule_id, build_label=build_label, allow_review=allow_review)
+        a = await start_execution(ctx, **kw, input_mode="fast")
+        b = await start_execution(ctx, **kw, input_mode="human", pair_of=a["execution_id"])
+        async with connection() as conn:
+            await conn.execute("UPDATE run.executions SET pair_id=$2 WHERE id=$1", a["execution_id"], b["execution_id"])
+        return {**a, "pair": b, "input_mode": "both"}
+    if input_mode not in ("fast", "human"):
+        raise AppError("bad_input_mode", "Modo de entrada: fast, human ou both")
     from testpilot.services.plans import load_version
 
     async with connection() as conn:
@@ -81,10 +96,10 @@ async def start_execution(ctx: Ctx, *, plan_id: int, version_id: int | None = No
                        ({"agent"} if needs_agent and mode != "script" else set()))
         eid = await conn.fetchval(
             """INSERT INTO run.executions (code, project_id, plan_id, version_id, artifact_id, environment_id, schedule_id, trigger,
-                   trigger_ref, mode, test_types, priority, build_label, baseline_id, case_filter, requested_by, root_path)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id""",
+                   trigger_ref, mode, test_types, priority, build_label, baseline_id, case_filter, requested_by, root_path, input_mode, pair_id)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING id""",
             code, p["project_id"], plan_id, vid, art_id, env["id"] if env else None, schedule_id, trigger, trigger_ref or {},
-            mode, types, priority, build_label, baseline, case_codes, ctx.principal.user_id, str(root))
+            mode, types, priority, build_label, baseline, case_codes, ctx.principal.user_id, str(root), input_mode, pair_of)
         locks = [f"env:{env['id']}:write"] if env and env["write_lock"] else []
         bypass_secret = await conn.fetchval("SELECT id FROM sec.secrets WHERE ref=$1", (env["bypass"] or {}).get("secret_ref")) \
             if env and (env["bypass"] or {}).get("secret_ref") else None
@@ -109,6 +124,7 @@ async def start_execution(ctx: Ctx, *, plan_id: int, version_id: int | None = No
                                          "bypass_header": (env["bypass"] or {}).get("header") if env else None,
                                          "app_kind": "desktop" if app_type in ("desktop", "sap_gui") else "web",
                                          "executable": env["executable"] if env else None,
+                                         "input_mode": input_mode,
                                          "bypass_secret_id": bypass_secret})
     await record(ctx, action="executions.started", target_kind="execution", target_id=code, project_id=p["project_id"],
                  details={"trigger": trigger, "cases": len(cases), "mode": mode})
@@ -130,10 +146,12 @@ async def _new_artifact(version_id: int, user_id: int | None) -> int:
 @capability("executions.start", permission="executions.run", mutates=False)
 async def executions_start(ctx: Ctx, plan_id: int, version_id: int | None = None, mode: str | None = None,
                            case_codes: list[str] | None = None, environment: str | None = None,
-                           build_label: str | None = None) -> dict:
-    """Executa um plano aprovado (todos os casos ou só os códigos informados) no modo script, agente ou híbrido."""
+                           build_label: str | None = None, input_mode: str = "fast") -> dict:
+    """Executa um plano aprovado (todos os casos ou só os códigos informados) no modo script, agente ou híbrido.
+    input_mode: fast (preenchimento direto), human (mouse e teclado como uma pessoa) ou both (as duas, pareadas)."""
     return await start_execution(ctx, plan_id=plan_id, version_id=version_id, mode=mode, case_codes=case_codes,
-                                 trigger="mcp" if ctx.via == "mcp" else "manual", environment=environment, build_label=build_label)
+                                 trigger="mcp" if ctx.via == "mcp" else "manual", environment=environment, build_label=build_label,
+                                 input_mode=input_mode)
 
 
 @capability("executions.list", permission="executions.read")
@@ -142,7 +160,7 @@ async def executions_list(ctx: Ctx, project_id: int | None = None, status: str |
     scope = ctx.principal.project_scope
     async with connection() as conn:
         return rows(await conn.fetch(
-            """SELECT e.id, e.code, p.key project_key, p.name project, pl.name plan, v.label version, e.mode, e.trigger, e.trigger_ref,
+            """SELECT e.id, e.code, p.key project_key, p.name project, pl.name plan, v.label version, e.mode, e.input_mode, e.pair_id, e.trigger, e.trigger_ref,
                       e.status, e.summary, e.test_types, e.build_label, e.queued_at, e.started_at, e.finished_at,
                       extract(epoch FROM (coalesce(e.finished_at, now()) - e.started_at))::int duration_s
                FROM run.executions e JOIN core.projects p ON p.id=e.project_id
@@ -165,7 +183,7 @@ async def executions_get(ctx: Ctx, execution_id: int | None = None, code: str | 
         ctx.require_project(e["project_id"])
         e["cases"] = rows(await conn.fetch(
             """SELECT cr.id, cr.case_code, c.title, cr.status, cr.regression, cr.autocorrected, cr.quarantined, cr.attempt, cr.current_step,
-                      cr.total_steps, cr.duration_ms, cr.error, m.code machine,
+                      cr.total_steps, cr.duration_ms, cr.error, cr.quality, cr.started_at, cr.finished_at, m.code machine,
                       (SELECT status FROM run.case_runs b WHERE b.execution_id=$2 AND b.case_code=cr.case_code LIMIT 1) baseline_status,
                       (SELECT count(*) FROM run.evidences ev WHERE ev.case_run_id=cr.id) evidences,
                       (SELECT json_build_object('decision', decision, 'author', author, 'confidence', confidence, 'rationale', rationale)
@@ -232,7 +250,7 @@ async def executions_abort(ctx: Ctx, execution_id: int) -> dict:
 async def executions_rerun(ctx: Ctx, execution_id: int, only_failed: bool = True, case_codes: list[str] | None = None) -> dict:
     """Reexecuta falhas (ou os casos informados) com a versão aprovada atual do plano."""
     async with connection() as conn:
-        e = await conn.fetchrow("SELECT plan_id, mode FROM run.executions WHERE id=$1", execution_id)
+        e = await conn.fetchrow("SELECT plan_id, mode, input_mode FROM run.executions WHERE id=$1", execution_id)
         if not e:
             raise NotFound("execution_not_found", "Execução não encontrada")
         if case_codes is None and only_failed:
@@ -241,7 +259,46 @@ async def executions_rerun(ctx: Ctx, execution_id: int, only_failed: bool = True
     if not case_codes and only_failed:
         raise AppError("nothing_to_rerun", "Nenhuma falha para reexecutar")
     return await start_execution(ctx, plan_id=e["plan_id"], mode=e["mode"], case_codes=case_codes, trigger="rerun",
-                                 trigger_ref={"rerun_of": execution_id})
+                                 trigger_ref={"rerun_of": execution_id}, input_mode=e["input_mode"])
+
+
+@capability("executions.compare_modes", permission="executions.read")
+async def executions_compare_modes(ctx: Ctx, execution_id: int) -> dict:
+    """Compara a execução com o par dela (preenchimento direto x usuário real): casos que passam num modo e
+    falham no outro indicam defeito que só aparece com digitação/clique de uma pessoa (ou só por integração)."""
+    async with connection() as conn:
+        e = await conn.fetchrow("SELECT id, code, project_id, input_mode, pair_id FROM run.executions WHERE id=$1", execution_id)
+        if not e:
+            raise NotFound("execution_not_found", "Execução não encontrada")
+        ctx.require_project(e["project_id"])
+        pid = e["pair_id"] or await conn.fetchval("SELECT id FROM run.executions WHERE pair_id=$1", execution_id)
+        if not pid:
+            return {"paired": False, "message": "Execução sem par. Use o modo de entrada 'ambos' para comparar."}
+        p = await conn.fetchrow("SELECT id, code, input_mode FROM run.executions WHERE id=$1", pid)
+        fast_id, human_id = (e["id"], p["id"]) if e["input_mode"] == "fast" else (p["id"], e["id"])
+        q = """SELECT cr.case_code, c.title, cr.status, cr.error->>'message' message, cr.id case_run_id,
+                      (SELECT sr.name FROM run.step_runs sr WHERE sr.case_run_id=cr.id AND sr.status='failed' ORDER BY sr.ord LIMIT 1) failed_step
+               FROM run.case_runs cr LEFT JOIN plan.cases c ON c.id=cr.case_id WHERE cr.execution_id=$1"""
+        fast = {r["case_code"]: dict(r) for r in await conn.fetch(q, fast_id)}
+        human = {r["case_code"]: dict(r) for r in await conn.fetch(q, human_id)}
+    ok = ("passed",)
+    rows_ = []
+    for code in sorted(set(fast) | set(human)):
+        f, h = fast.get(code), human.get(code)
+        fs, hs = (f or {}).get("status"), (h or {}).get("status")
+        kind = "igual"
+        if fs in ok and hs not in ok and hs not in (None, "queued", "running"):
+            kind = "so_usuario_real_falha"
+        elif hs in ok and fs not in ok and fs not in (None, "queued", "running"):
+            kind = "so_direto_falha"
+        rows_.append({"case_code": code, "title": (f or h or {}).get("title"), "fast": fs, "human": hs, "divergence": kind,
+                      "fast_case_run_id": (f or {}).get("case_run_id"), "human_case_run_id": (h or {}).get("case_run_id"),
+                      "human_message": (h or {}).get("message"), "human_step": (h or {}).get("failed_step"),
+                      "fast_message": (f or {}).get("message"), "fast_step": (f or {}).get("failed_step")})
+    div = [r for r in rows_ if r["divergence"] != "igual"]
+    return {"paired": True, "fast": {"id": fast_id}, "human": {"id": human_id}, "cases": rows_, "divergent": len(div),
+            "only_human_fails": sum(1 for r in div if r["divergence"] == "so_usuario_real_falha"),
+            "only_fast_fails": sum(1 for r in div if r["divergence"] == "so_direto_falha")}
 
 
 # ---------------- eventos vindos do runner ----------------
@@ -256,9 +313,12 @@ async def handle_runner_event(machine_id: int, ev: dict[str, Any]) -> dict:
             await conn.execute("UPDATE run.executions SET status='running', started_at=coalesce(started_at, now()) WHERE id=$1 AND status='queued'",
                                cr["execution_id"])
         elif t == "step" and cr:
-            await conn.execute("INSERT INTO run.step_runs (case_run_id, ord, name, status, duration_ms, locator_used, screenshot, message) "
-                               "VALUES ($1,$2,$3,$4,$5,$6,$7,$8)", cr_id, ev["ord"], ev["name"][:500], ev["status"], ev.get("duration_ms"),
-                               ev.get("locator"), ev.get("screenshot"), (ev.get("message") or "")[:2000])
+            details = ev.get("details") if isinstance(ev.get("details"), dict) else {}
+            if len(json.dumps(details, default=str)) > 60_000:      # passo com centenas de erros de console: guarda o resumo
+                details = {k: v for k, v in details.items() if k not in ("console", "network")} | {"truncated": True}
+            await conn.execute("INSERT INTO run.step_runs (case_run_id, ord, name, status, duration_ms, locator_used, screenshot, message, details) "
+                               "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)", cr_id, ev["ord"], ev["name"][:500], ev["status"], ev.get("duration_ms"),
+                               ev.get("locator"), ev.get("screenshot"), (ev.get("message") or "")[:2000], details)
             await conn.execute("UPDATE run.case_runs SET current_step=$2, current_step_text=$3, "
                                "autocorrected = autocorrected OR $4 WHERE id=$1", cr_id, ev["ord"], ev["name"][:300],
                                ev.get("locator") in ("ocr_text", "image_anchor", "coordinates", "tab"))
@@ -285,8 +345,11 @@ async def handle_runner_event(machine_id: int, ev: dict[str, Any]) -> dict:
                                 execution_id=cr["execution_id"], priority=70)
             await _maybe_finalize(conn, cr["execution_id"])
         elif t == "evidence" and cr:
-            await conn.execute("INSERT INTO run.evidences (case_run_id, execution_id, kind, path, size_bytes) VALUES ($1,$2,$3,$4,$5)",
-                               cr_id, cr["execution_id"], ev["kind"], ev["path"], ev.get("size_bytes"))
+            await conn.execute("INSERT INTO run.evidences (case_run_id, execution_id, kind, path, size_bytes, sha256) VALUES ($1,$2,$3,$4,$5,$6)",
+                               cr_id, cr["execution_id"], ev["kind"], ev["path"], ev.get("size_bytes"),
+                               bytes.fromhex(ev["sha256"]) if ev.get("sha256") else None)
+        elif t == "case_quality" and cr and isinstance(ev.get("quality"), dict):
+            await conn.execute("UPDATE run.case_runs SET quality = quality || $2::jsonb WHERE id=$1", cr_id, ev["quality"])
         elif t == "agent_session_started" and cr:
             code = "A-" + str(await conn.fetchval("SELECT nextval('agent.session_code_seq')"))
             sid = await conn.fetchval("INSERT INTO agent.sessions (code, execution_id, case_run_id, machine_id, engine, provider, model, status, guardrails) "

@@ -1,4 +1,4 @@
-"""Bateria de testes do Vendas Demo (login + 4 telas) pelo Orqion Provixa, ponta a ponta.
+"""Bateria de testes do Vendas Demo (login + 4 telas) pelo Provixa.IA, ponta a ponta.
 
 Sobe banco novo, servidor, app alvo (8090) e runner; cria projeto, plano de 10 tipos de teste, aprova, gera código e executa.
 Uso: PYTHONPATH=backend:license-generator:runner python sim/bateria_vendas_demo.py

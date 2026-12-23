@@ -38,6 +38,11 @@ def mask_pii(text: str) -> str:
     return text
 
 
+def _reasoning_model(model: str) -> bool:
+    m = (model or "").lower().split("/")[-1]
+    return m.startswith(("gpt-5", "o1", "o3", "o4"))
+
+
 async def _call(vendor: str, base_url: str, api_key: str | None, model: str, system: str, prompt: str,
                 max_tokens: int = 4000) -> AIResult:
     t0 = time.perf_counter()
@@ -46,9 +51,16 @@ async def _call(vendor: str, base_url: str, api_key: str | None, model: str, sys
             headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
             if vendor == "azure_openai":
                 headers = {"api-key": api_key or ""}
-            r = await http.post(f"{base_url.rstrip('/')}/chat/completions", headers=headers, json={
-                "model": model, "max_tokens": max_tokens, "temperature": 0,
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]})
+            body = {"model": model, "max_tokens": max_tokens, "temperature": 0,
+                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]}
+            if _reasoning_model(model):   # GPT-5 / o-series: max_completion_tokens e temperatura padrão
+                body.pop("temperature")
+                body["max_completion_tokens"] = body.pop("max_tokens") * 4
+            r = await http.post(f"{base_url.rstrip('/')}/chat/completions", headers=headers, json=body)
+            if r.status_code == 400 and ("max_tokens" in r.text or "temperature" in r.text) and "max_tokens" in body:
+                body.pop("temperature", None)
+                body["max_completion_tokens"] = body.pop("max_tokens") * 4
+                r = await http.post(f"{base_url.rstrip('/')}/chat/completions", headers=headers, json=body)
             r.raise_for_status()
             d = r.json()
             u = d.get("usage", {})

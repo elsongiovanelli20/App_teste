@@ -1,4 +1,4 @@
-﻿# Orqion Provixa - instalação do RUNNER (máquina de execução: navegador, app desktop, agente, telemetria)
+﻿# Provixa.IA - instalação do RUNNER (máquina de execução: navegador, app desktop, agente, telemetria)
 # Instale na conta do usuário que vai rodar os testes: o runner sobe quando esse usuário entra no Windows,
 # porque apps desktop (UI Automation) e o navegador logado do usuário precisam de uma sessão interativa.
 param(
@@ -21,7 +21,7 @@ if ((Test-Path $oldCfg) -and (-not $Server -or -not $Token)) {
 }
 foreach ($t in $LegacyTasks) { if ($t -like "*Runner") { Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName $t -Confirm:$false -ErrorAction SilentlyContinue } }
 
-if (-not $Server) { $Server = Read-Host "Endereço do servidor Orqion Provixa (ex.: http://servidor:8470)" }
+if (-not $Server) { $Server = Read-Host "Endereço do servidor Provixa.IA (ex.: http://servidor:8470)" }
 if (-not $Token) { $Token = Read-Host "Token do runner (tpm_...)" }
 
 Write-Step "1/5 Python 3.12"
@@ -51,8 +51,8 @@ if ($BrowserMode -ne "isolated") {
     if ($browserExe) {
         # Perfil DEDICADO aos testes: o usuário entra uma vez nos apps (SSO, MFA) e a sessão fica salva.
         # O Chrome recente não aceita depuração remota no perfil padrão, por isso a pasta própria.
-        New-Shortcut "$env:Public\Desktop\Navegador de testes (Orqion).lnk" $browserExe "--user-data-dir=`"$profileDir`" --remote-debugging-port=9222 --no-first-run"
-        Write-Ok "Atalho 'Navegador de testes (Orqion)' criado: abra, faça login nos apps uma vez e deixe aberto (modo attach) ou feche (modo profile)."
+        New-Shortcut "$env:Public\Desktop\Navegador de testes (Provixa.IA).lnk" $browserExe "--user-data-dir=`"$profileDir`" --remote-debugging-port=9222 --no-first-run"
+        Write-Ok "Atalho 'Navegador de testes (Provixa.IA)' criado: abra, faça login nos apps uma vez e deixe aberto (modo attach) ou feche (modo profile)."
     }
 }
 ($cfg | ConvertTo-Json) | Set-Content -Path (Join-Path $Data "runner.json") -Encoding UTF8

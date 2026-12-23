@@ -29,7 +29,7 @@ export function Activation({ code, onDone, toast }: { code: string; onDone: () =
     catch (e) { toast((e as ApiError).message, true); } finally { setBusy(false); }
   };
   return <div className="lockwrap"><div className="lockcard" style={{ maxWidth: 760 }}>
-    <div className="inline"><Logo size={34} /><b style={{ fontSize: 19 }}>Orqion Provixa</b></div>
+    <div className="inline"><Logo size={34} /><b style={{ fontSize: 19 }}>Provixa.IA</b></div>
     <div><h1>Ative esta instalação on-premise</h1><p className="sub">A chave de liberação é emitida para este servidor e é validada localmente, sem internet. Sem licença válida nenhuma função fica disponível.</p></div>
     <div><div className="lbl">Passo 1 · código desta instalação</div><p className="sub">Envie este código ao fornecedor para receber a chave.</p><CodeBox code={code} toast={toast} /></div>
     <div><div className="lbl" style={{ marginBottom: 8 }}>Passo 2 · insira a chave</div><LicenseInput onInstall={install} busy={busy} /></div>
@@ -46,7 +46,7 @@ export function FirstAdmin({ onDone, toast }: { onDone: () => void; toast: T }) 
     catch (e) { toast((e as ApiError).message, true); } finally { setBusy(false); }
   };
   return <div className="lockwrap"><div className="lockcard">
-    <div className="inline"><Logo size={34} /><b style={{ fontSize: 19 }}>Orqion Provixa</b></div>
+    <div className="inline"><Logo size={34} /><b style={{ fontSize: 19 }}>Provixa.IA</b></div>
     <h1>Crie o primeiro administrador</h1>
     <p className="sub">Senha com pelo menos 12 caracteres, letras e números, sem o seu nome ou e-mail. Depois ligue o MFA e cadastre o time.
       Por segurança, esta etapa só funciona no próprio servidor (localhost).</p>
@@ -80,7 +80,7 @@ export function Login({ onLogged, toast, licenseStatus }: { onLogged: () => void
   };
   return <div className="app">
     <section className="hero">
-      <div className="inline"><Logo size={36} /><b style={{ fontSize: 19, color: "#fff" }}>Orqion Provixa</b></div>
+      <div className="inline"><Logo size={36} /><b style={{ fontSize: 19, color: "#fff" }}>Provixa.IA</b></div>
       <div style={{ marginTop: 40 }}><h1>Testes de sistemas guiados por IA, dentro da sua rede.</h1>
         <p style={{ color: "#C9D3E3", maxWidth: 480, marginTop: 14, fontSize: 15 }}>Documentos, código-fonte e imagens das telas viram planos de teste, scripts Python e agentes que executam a cada build.</p></div>
       <ul>{["A IA pergunta o que falta antes de gerar o plano", "Scripts determinísticos ou agentes, com aprovação de ações sensíveis",
@@ -119,7 +119,7 @@ export function Locked({ license, isAdmin, toast, onRenewed, onLogout }: { licen
   return <div className="lockwrap"><div className="lockcard" role="alertdialog" aria-labelledby="lt">
     <div style={{ width: 56, height: 56, borderRadius: 14, background: "var(--bad-bg)", display: "flex", alignItems: "center", justifyContent: "center" }}>
       <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#B91C1C" strokeWidth="2" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg></div>
-    <div><h1 id="lt">{license?.status === "expired" ? "Licença expirada — o Orqion Provixa está bloqueado" : "Licença inválida — o Orqion Provixa está bloqueado"}</h1>
+    <div><h1 id="lt">{license?.status === "expired" ? "Licença expirada — o Provixa.IA está bloqueado" : "Licença inválida — o Provixa.IA está bloqueado"}</h1>
       <p className="sub" style={{ fontSize: 15 }}>{license?.reason}{until ? ` · venceu em ${until}` : ""}. Todas as funções estão suspensas até que uma nova chave seja inserida.</p></div>
     <div className="grid g2">
       <div className="msg bad"><b>Suspenso agora</b><br />Execuções agendadas e gatilhos de CI · agentes · geração de código · edição de planos · MCP</div>
@@ -143,7 +143,7 @@ export function MfaEnroll({ me, toast, onDone, onLogout }: { me: Me; toast: T; o
   };
   const grouped = setup?.secret.match(/.{1,4}/g)?.join(" ");
   return <div className="lockwrap"><div className="lockcard">
-    <div className="inline"><Logo size={34} /><b style={{ fontSize: 19 }}>Orqion Provixa</b></div>
+    <div className="inline"><Logo size={34} /><b style={{ fontSize: 19 }}>Provixa.IA</b></div>
     <div><div className="lbl">Etapa obrigatória</div><h1 style={{ marginTop: 6 }}>Configure a verificação em duas etapas</h1>
       <p className="sub">A política de segurança desta instalação exige um app autenticador (Microsoft Authenticator, Google Authenticator, FreeOTP, 1Password…) para {me.email}.</p></div>
     <ol className="steps">

@@ -27,8 +27,18 @@ async def run_job(job: dict) -> None:
         from testpilot.services.acceptance import ai_verdict
         await ai_verdict(p["case_run_id"])
     elif kind == "report":
+        from testpilot.services.evidence import visual_diff_execution
         from testpilot.services.executions import write_report
+        try:   # diff visual contra a baseline antes do relatório (o relatório e a triagem já mostram as mudanças)
+            await visual_diff_execution(p["execution_id"])
+        except Exception:  # noqa: BLE001
+            log.exception("diff visual falhou na execução %s", p["execution_id"])
         await write_report(p["execution_id"])
+        try:   # linha de base da versão e "o que mudou" contra a referência (front, API, banco, regras, resultados)
+            from testpilot.services.baseline import after_execution
+            await after_execution(p["execution_id"])
+        except Exception:  # noqa: BLE001
+            log.exception("linha de base falhou na execução %s", p["execution_id"])
         await _gate_after_execution(p["execution_id"])
         await _notify_execution(p["execution_id"])
     elif kind == "notify":
@@ -37,6 +47,20 @@ async def run_job(job: dict) -> None:
     elif kind == "analyze_repo":
         from testpilot.services.repo_analysis import analyze_repo
         await analyze_repo(p["repo_id"])
+        try:   # sem PDD/SDD no projeto, a análise do código já gera os dois (parâmetro inicial de regressão)
+            from testpilot.services.docs_gen import ensure_docs
+            async with connection() as conn:
+                pid = await conn.fetchval("SELECT project_id FROM kb.git_repos WHERE id=$1", p["repo_id"])
+            if pid:
+                await ensure_docs(pid)
+        except Exception:  # noqa: BLE001
+            log.exception("geração automática de PDD/SDD falhou")
+    elif kind == "generate_docs":
+        from testpilot.services.docs_gen import generate
+        await generate(p["project_id"], p.get("kinds") or ["pdd", "sdd"], p.get("user_id"))
+    elif kind == "code_review":
+        from testpilot.services.codereview import run_review
+        await run_review(p["review_id"])
     else:
         raise ValueError(f"Trabalho desconhecido: {kind}")
 
