@@ -103,7 +103,7 @@ function CasesTable({ x }: { x: any }) {
       <tbody>{list.map((c: any) => <tr key={c.id} onClick={() => open(c)} tabIndex={0} onKeyDown={ev => ev.key === "Enter" && open(c)}>
         <td><b className="mono">{c.case_code}</b><div className="sub">{c.title}</div></td>
         <td>{c.regression ? <Chip kind="bad">regressão</Chip> : <Status s={c.status} />}{c.attempt > 1 && <span className="sub"> · tentativa {c.attempt}</span>}
-          {c.status === "failed" && c.error?.message && <div className="sub clip2">{c.error.message}</div>}</td>
+          {(c.status === "failed" || c.status === "blocked" || c.status === "error") && c.error?.message && <div className="sub clip2">{c.error.message}</div>}</td>
         <td className="num">{c.current_step ?? 0}/{c.total_steps ?? "—"}</td>
         <td className="num">{fmtDur(c.duration_ms ? c.duration_ms / 1000 : null)}</td>
         <td><QualityChips q={c.quality} /></td>
@@ -140,7 +140,8 @@ export function CaseEvidence({ id }: { id: number }) {
       <button className="btn sm" onClick={() => openProtected(`/api/evidence/case/${id}/document.html`)}><Icon name="file" size={14} />Documento</button>
       <button className="btn sm" onClick={() => downloadProtected(`/api/evidence/case/${id}/package.zip`)}><Icon name="download" size={14} />Pacote .zip</button>
     </div>
-    {c.error?.message && <div className="msg bad"><b>Falha:</b> {c.error.message}</div>}
+    {c.error?.message && (c.status === "blocked" ? <div className="msg warn">{c.error.message}</div>
+      : <div className="msg bad"><b>Falha:</b> {c.error.message}</div>)}
     {d.verdict && <div className={`msg ${d.verdict.decision === "acceptable" ? "ok" : d.verdict.decision === "not_acceptable" ? "bad" : "warn"}`}>
       <b>Parecer {d.verdict.author === "ai" ? "da IA" : "humano"}:</b> <Status s={d.verdict.decision} /> {d.verdict.confidence != null && <span className="sub">confiança {Math.round(d.verdict.confidence * 100)}%</span>}
       <div>{d.verdict.rationale}</div></div>}
@@ -149,7 +150,7 @@ export function CaseEvidence({ id }: { id: number }) {
         <button className={`${s.status} ${cur?.ord === s.ord ? "on" : ""}`} onClick={() => { setSel(s.ord); setTab("passo"); }} aria-current={cur?.ord === s.ord}>
           <span className={`dot ${s.status}`} aria-hidden /><span className="st-t"><b>{s.ord}. {s.name}</b>
             <span className="sub">{fmtDur(s.duration_ms ? s.duration_ms / 1000 : null)}{s.details?.layout?.length ? ` · ${s.details.layout.length} quebra(s) de layout` : ""}{s.details?.console?.length ? ` · ${s.details.console.length} console` : ""}</span></span></button></li>)}
-        {!steps.length && <li className="empty sm">Sem passos registrados ainda.</li>}</ol>
+        {!steps.length && <li className="empty sm">{c.status === "blocked" ? "Não executado: o caso ficou bloqueado antes do primeiro passo." : "Sem passos registrados ainda."}</li>}</ol>
       <div className="stack" style={{ gap: 10, minWidth: 0 }}>
         <Tabs value={tab} onChange={setTab} tabs={[["passo", "Tela do passo", "image"], ["console", `Console${det.console?.length ? ` (${det.console.length})` : ""}`, "terminal"],
           ["rede", `Rede${det.network?.length ? ` (${det.network.length})` : ""}`, "network"], ["seg", `Segurança${d.security?.length ? ` (${d.security.length})` : ""}`, "shield"],

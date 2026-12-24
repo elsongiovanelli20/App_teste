@@ -435,6 +435,9 @@ table.kv td { padding: 4px 8px; font-size: 13px; } table.kv td:first-child { col
 .codetree { padding: 12px; position: sticky; top: 12px; max-height: calc(100vh - 140px); display: flex; flex-direction: column; gap: 8px; }
 .codetree input { width: 100%; }
 .codetree .tree { overflow: auto; flex: 1; }
+.tree div.tree-group { display: block; padding: 0; cursor: default; } .tree div.tree-group:hover { background: none; }
+.tree div > .chip { flex-shrink: 0; align-self: flex-start; white-space: nowrap; }
+.tree div > span.mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .tree-dir { display: flex; align-items: center; gap: 6px; width: 100%; background: none; border: 0; padding: 6px 4px; font: inherit; font-weight: 600; cursor: pointer; color: var(--text); text-align: left; }
 .codeview { padding: 0; overflow: hidden; background: #0F172A; min-height: 420px; }
 .codebar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 14px; color: #94A3B8; border-bottom: 1px solid #1E293B; }

@@ -124,7 +124,7 @@ export function PlanDetail({ id }: { id: number }) {
       <Card title="Suítes e casos" style={{ flex: "1 1 280px" }}>
         <div className="tree">{v.suites.map((s: any) => <div key={s.id} style={{ display: "block", cursor: "default" }}><b>{s.code} · {s.name}</b>
           {s.cases.map((x: any) => <div key={x.id} className={c?.code === x.code ? "on" : ""} onClick={() => setSelCase(x.code)} style={{ paddingLeft: 16 }}>
-            <span>{x.code} {x.title.slice(0, 46)}</span><Chip kind={x.exec_mode === "script" ? "nt" : "info"}>{x.exec_mode}</Chip></div>)}</div>)}</div>
+            <span style={{ minWidth: 0 }}>{x.code} {x.title.slice(0, 46)}</span><Chip kind={x.exec_mode === "script" ? "nt" : "info"}>{x.exec_mode}</Chip></div>)}</div>)}</div>
       </Card>
       {c && <Card style={{ flex: "3 1 520px" }} title={<span><span className="mono sub">{c.code}</span> {c.title}</span>}>
         <div className="stack">
@@ -285,7 +285,7 @@ export function CodePage({ versionId }: { versionId: number }) {
       <div className="codegrid">
         <section className="card codetree" aria-label="Arquivos">
           <input placeholder="Filtrar arquivo ou caso…" value={q} onChange={e => setQ(e.target.value)} aria-label="Filtrar arquivos" />
-          <div className="tree">{Object.entries(groups).sort(([x], [y]) => x === "" ? -1 : y === "" ? 1 : x.localeCompare(y)).map(([dir, fs]) => <div key={dir}>
+          <div className="tree">{Object.entries(groups).sort(([x], [y]) => x === "" ? -1 : y === "" ? 1 : x.localeCompare(y)).map(([dir, fs]) => <div key={dir} className="tree-group">
             {dir && <button className="tree-dir" aria-expanded={!!(open[dir] || q)} onClick={() => setOpen({ ...open, [dir]: !open[dir] })}>
               <Icon name={open[dir] || q ? "chevron-down" : "chevron"} size={12} />{dir}/ <span className="sub" style={{ margin: 0 }}>{fs.length}</span></button>}
             {(open[dir] || q || dir === "") && fs.map((f: any) => <div key={f.path} role="button" tabIndex={0} className={file?.path === f.path ? "on" : ""}
