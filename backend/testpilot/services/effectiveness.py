@@ -12,6 +12,11 @@ import re
 ASSERT_RX = re.compile(r"\b(verificar|validar|conferir|confirmar|esperar que|deve(m)? (aparecer|exibir|mostrar|estar)|expect|assert|"
                        r"checar|garantir|resultado esperado)\b", re.I)
 
+# sondagens de segurança também são oráculo: o próprio passo decide passou/falhou
+PROBE_RX = re.compile(r"^testar\s+(acesso\s+sem\s+login|xss|upload\s+proibido)\b", re.I)
+# o mapa pode guardar restos de varredura antiga: listagem de pasta do servidor e arquivos não são telas do app
+NON_SCREEN_RX = re.compile(r"^(directory listing for|index of)\b|\.(md|txt|pdf|docx?|xlsx?|csv|json|xml|zip|png|jpe?g|gif|svg|ico|webp|mp4|js|css|map)$", re.I)
+
 SECURITY_RX = re.compile(r"\bXSS\b|OWASP|sem login|controle de acesso|upload proibido|inje[cç][aã]o|CSRF|IDOR", re.I)
 
 WEIGHTS = {"requirements": 20, "assertions": 20, "completion": 15, "screens": 10, "evidence": 10, "stability": 10,
@@ -49,8 +54,17 @@ async def assess(conn, execution_id: int) -> dict:
     by_case: dict[int, list[str]] = {}
     for s in steps:
         by_case.setdefault(s["case_run_id"], []).append(s["name"] or "")
-    weak = [c["case_code"] for c in cases if not any(ASSERT_RX.search(n) for n in by_case.get(c["id"], []))]
-    asserts = sum(1 for names in by_case.values() for n in names if ASSERT_RX.search(n))
+    # o oráculo é do plano: caso que quebrou antes de chegar ao "verificar" continua tendo verificação
+    planned: dict[int, list[str]] = {}
+    for p in await conn.fetch("""SELECT s.case_id, s.action, s.expected FROM plan.steps s
+                                 WHERE s.case_id = ANY($1::bigint[])""", [c["case_id"] for c in cases if c["case_id"]]):
+        planned.setdefault(p["case_id"], []).append(p["action"] or "")
+        if (p["expected"] or "").strip():
+            planned[p["case_id"]].append("verificar " + p["expected"])
+    is_check = lambda n: bool(ASSERT_RX.search(n) or PROBE_RX.search(n.strip()))  # noqa: E731
+    weak = [c["case_code"] for c in cases
+            if not any(is_check(n) for n in by_case.get(c["id"], []) + planned.get(c["case_id"], []))]
+    asserts = sum(1 for names in by_case.values() for n in names if is_check(n))
     dims["assertions"] = {"score": _pct(total - len(weak), total),
                           "value": f"{total - len(weak)}/{total} casos conferem o resultado · {asserts} verificações",
                           "gaps": weak[:30]}
@@ -59,17 +73,21 @@ async def assess(conn, execution_id: int) -> dict:
     dims["completion"] = {"score": _pct(total - len(incomplete), total), "value": f"{total - len(incomplete)}/{total} casos concluídos",
                           "gaps": incomplete[:30]}
     # 4. telas e campos obrigatórios: mapeados x visitados nos testes; contratos obrigatórios exercitados
-    mapped = {r["name"] for r in await conn.fetch("SELECT name FROM map.screens WHERE project_id=$1 AND NOT out_of_scope", pid)}
+    mapped = {r["name"] for r in await conn.fetch("SELECT name, route FROM map.screens WHERE project_id=$1 AND NOT out_of_scope", pid)
+              if not NON_SCREEN_RX.search((r["name"] or "").strip()) and not NON_SCREEN_RX.search((r["route"] or "").strip())}
     from testpilot.services.baseline import _read
-    seen_screens, seen_fields = set(), set()
+    seen_screens, seen_fields, seen_titles = set(), set(), set()
     for ev in await conn.fetch("""SELECT ev.path FROM run.evidences ev JOIN run.case_runs cr ON cr.id=ev.case_run_id
                                   WHERE cr.execution_id=$1 AND ev.path LIKE '%telas.json'""", execution_id):
         for k, t in (_read(ev["path"]) or {}).items():
             seen_screens.add((t.get("heading") or k).lower())
+            if t.get("title"):
+                seen_titles.add(t["title"].lower())      # o mapa nomeia a página pelo título; o teste vê o título também
             seen_fields.update(f.lower() for f in (t.get("fields") or {}))
     contracts = await conn.fetch("SELECT screen, field FROM kb.field_contracts WHERE project_id=$1 AND required", pid)
     miss_f = [f"{c['screen'] or '—'}: {c['field']}" for c in contracts if c["field"].lower() not in seen_fields]
-    miss_s = [s for s in mapped if s.lower() not in seen_screens and not any(s.lower() in x or x in s.lower() for x in seen_screens)]
+    seen_any = seen_screens | seen_titles
+    miss_s = [s for s in mapped if s.lower() not in seen_any and not any(s.lower() in x or x in s.lower() for x in seen_screens)]
     parts = [p for p in (_pct(len(mapped) - len(miss_s), len(mapped)), _pct(len(contracts) - len(miss_f), len(contracts))) if p is not None]
     dims["screens"] = {"score": round(sum(parts) / len(parts)) if parts else (100 if seen_screens else None),
                        "value": f"{len(seen_screens)} telas visitadas · {len(mapped) - len(miss_s)}/{len(mapped)} mapeadas · "
