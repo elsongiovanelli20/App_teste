@@ -35,7 +35,7 @@ async def assess(conn, execution_id: int) -> dict:
     e = await conn.fetchrow("SELECT id, project_id, pair_id, input_mode FROM run.executions WHERE id=$1", execution_id)
     pid = e["project_id"]
     cases = await conn.fetch("""SELECT cr.id, cr.case_code, cr.case_id, cr.status, cr.attempt, cr.autocorrected, cr.error->>'message' msg,
-                                       c.priority, c.kinds, c.traceability->>'area' area
+                                       c.priority, c.kinds, c.traceability->>'area' area, c.title
                                 FROM run.case_runs cr LEFT JOIN plan.cases c ON c.id=cr.case_id WHERE cr.execution_id=$1""", execution_id)
     total = len(cases)
     dims: dict[str, dict] = {}
@@ -154,9 +154,13 @@ async def assess(conn, execution_id: int) -> dict:
     prod_fail = [c["case_code"] for c in failed if c["case_code"] not in to_analyze]
     # a decisão conta DEFEITOS, não casos: a mesma exceção em 3 casos é 1 causa
     causes: dict[str, list[str]] = {}
+    cause_info: dict[str, dict] = {}
     for c in failed:
         if c["case_code"] in prod_fail:
-            causes.setdefault(normalize(c["msg"] or c["case_code"]), []).append(c["case_code"])
+            k = normalize(c["msg"] or c["case_code"])
+            causes.setdefault(k, []).append(c["case_code"])
+            # nome legível: o que o caso queria provar; a mensagem técnica vai junto, sem normalização
+            cause_info.setdefault(k, {"title": f'{c["case_code"]} · {c["title"] or "falha"}', "message": (c["msg"] or "")[:300]})
     crit_fail = [c["case_code"] for c in cases if c["status"] in ("failed", "error") and c["priority"] == "critical"]
     # vulnerabilidade comprovada ou smoke quebrado bloqueiam a versão, qualquer que seja a prioridade escrita no caso
     sec_fail = [c["case_code"] for c in cases if c["status"] == "failed" and c["case_code"] in prod_fail
@@ -172,7 +176,8 @@ async def assess(conn, execution_id: int) -> dict:
     if smoke_fail:
         blockers.append(f"caminho principal (smoke) quebrado: {', '.join(smoke_fail[:5])}")
     if many:
-        blockers.append(f"{len(causes)} defeitos de produto distintos em {total} casos (mais de 30%)")
+        done_n = sum(1 for c in cases if c["status"] in ("passed", "failed", "error"))
+        blockers.append(f"{len(causes)} defeitos de produto distintos; {len(prod_fail)} de {done_n} casos executados falharam")
     if verdict == "não efetivo":
         release = {"decision": "sem base para decidir", "why": "o teste não cobriu o suficiente para afirmar que a versão está boa ou ruim"}
     elif blockers:
@@ -203,7 +208,8 @@ async def assess(conn, execution_id: int) -> dict:
         actions.append(f"{len(mode_diff)} caso(s) mudam de resultado entre preenchimento direto e digitação: investigar máscaras/eventos.")
     if not pair:
         actions.append("Rodar também no modo usuário real (digitação) para pegar falhas que o preenchimento direto esconde.")
-    release["defects"] = [{"cause": k[:200], "cases": v} for k, v in causes.items()]
+    release["defects"] = [{"title": cause_info[k]["title"], "message": cause_info[k]["message"], "cause": k[:200], "cases": v}
+                          for k, v in causes.items()]
     release["to_analyze"] = to_analyze
     return {"score": score, "verdict": verdict, "critical_gaps": critical_gaps, "release": release,
             "dimensions": [{"id": k, "label": LABEL[k], "weight": WEIGHTS[k], **d} for k, d in dims.items()],

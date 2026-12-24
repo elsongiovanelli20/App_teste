@@ -1,4 +1,4 @@
-# Orqion Provixa 1.4 · Projetos, assistente guiado, replay sem IA e instalação sem administrador
+﻿# Orqion Provixa 1.4 · Projetos, assistente guiado, replay sem IA e instalação sem administrador
 
 ## 1. Projetos como área de trabalho (menu Projetos → Apps em teste)
 - Cada app em teste aparece como um cartão com:
