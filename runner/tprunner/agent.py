@@ -6,6 +6,8 @@ Motores:
   picoclaw — opcional (MIT, binário Go). Usa as mesmas ferramentas via MCP (tprunner.mcp_tools), com os
              mesmos limites e aprovações. Escolha em Configurações → Motor de IA → Agentes de execução (ou, na
              máquina, TP_AGENT_ENGINE=picoclaw). Ver docs/AGENTE-PICOCLAW.md.
+  freefall — opcional (MIT). Agente de tela: vê a imagem do navegador do teste e age por mouse/teclado (do navegador ou
+             reais do Windows), com o portão de segurança dele e os limites/aprovações do Provixa. Ver docs/AGENTE-FREEFALL.md.
 Ferramentas: navegador (Playwright) e desktop Windows (pywinauto, se instalado). OCR quando liberado.
 """
 from __future__ import annotations
@@ -99,6 +101,9 @@ def run_agent_job(runner, job: dict) -> None:
     if engine == "picoclaw":
         from tprunner.engines.picoclaw import run_picoclaw
         return run_picoclaw(runner, job)
+    if engine == "freefall":
+        from tprunner.engines.freefall import run_freefall
+        return run_freefall(runner, job)
     return _run_builtin(runner, job)
 
 
@@ -265,10 +270,22 @@ def _ask_server(runner, goal: str, step: str, tp) -> dict | None:
         r = runner.post("/api/runner/ai_plan", json={"goal": goal, "step": step, "page_text": page_text})
         a = r.get("action")
         if a and a.get("tool") in ("open", "fill", "click", "select", "expect_text", "wait"):
-            return {"tool": a["tool"], "args": a.get("args", [])}
+            return {"tool": a["tool"], "args": _norm_wait(a) if a["tool"] == "wait" else a.get("args", [])}
     except Exception:  # noqa: BLE001
         return None
     return None
+
+
+def _norm_wait(a: dict) -> list:
+    """A IA às vezes responde a espera em milissegundos ("wait 2000" para "espere 2 segundos"): acima de 60 vira ms;
+    no máximo 30 s por passo do agente."""
+    try:
+        v = float((a.get("args") or [2])[0])
+    except (TypeError, ValueError):
+        v = 2.0
+    if v > 60:
+        v = v / 1000
+    return [min(max(v, 0.0), 30.0)]
 
 
 def _wait_approval(runner, approval_id: int | None, cr: int, timeout_s: int = 1800) -> str:

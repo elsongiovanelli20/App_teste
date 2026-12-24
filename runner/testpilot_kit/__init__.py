@@ -187,7 +187,13 @@ class TP:
         self.timezone = os.environ.get("TP_TIMEZONE") or "America/Sao_Paulo"
         self.dialogs: list[dict] = []
         self._dialog_policy: tuple[bool, str | None] | None = None
-        self.input_mode = "human" if os.environ.get("TP_INPUT_MODE", "fast").lower() in ("human", "usuario", "real") else "fast"
+        _im = os.environ.get("TP_INPUT_MODE", "fast").lower()
+        # human: movimento e digitação de pessoa via navegador (Playwright); os: mouse e teclado REAIS do Windows (SendInput)
+        self.input_mode = ("os" if _im in ("os", "windows", "sistema", "os-real") else
+                           "human" if _im in ("human", "usuario", "real") else "fast")
+        self._osi = None
+        if self.input_mode == "os":
+            self.headless = False            # entrada real precisa da janela do navegador visível
         self.vars: dict[str, str] = {}      # valores capturados na tela durante o caso ({{protocolo}})
         self.data: dict[str, Any] = {}      # linha da planilha de massa ({{coluna}})
         self.row: int | None = None
@@ -357,7 +363,7 @@ class TP:
             self._install_controls(ctx)
         if self.video and not self._attached:
             try:   # cursor, clique e teclas visíveis no vídeo (somem nos prints; senhas aparecem como •)
-                ctx.add_init_script(OVERLAY_JS.replace("__MODE__", "usuário real" if self.input_mode == "human" else "rápido"))
+                ctx.add_init_script(OVERLAY_JS.replace("__MODE__", "usuário real (Windows)" if self.input_mode == "os" else "usuário real" if self.input_mode == "human" else "rápido"))
             except Exception:  # noqa: BLE001
                 pass
         extra = json.loads(os.environ.get("TP_EXTRA_HEADERS", "{}") or "{}")
@@ -683,13 +689,13 @@ class TP:
         for loc in cands:
             try:
                 if loc.count() > 0:
-                    if self.input_mode == "human" and ex and not loc.first.is_visible():
+                    if self.input_mode in ("human", "os") and ex and not loc.first.is_visible():
                         # campo escondido atrás de um botão estilizado: o seletor do plano aponta o input; envia direto
                         loc.first.set_input_files(str(p))
                         self.rec.note(f"Upload em {label}: campo escondido, arquivo enviado direto ao input")
                         self._locator_used = ex[0]
                         return
-                    if self.input_mode == "human":
+                    if self.input_mode in ("human", "os"):
                         with pg.expect_file_chooser(timeout=self.timeout_ms) as fc:
                             trigger = pg.get_by_text(label, exact=False).first
                             self._human_click(trigger if trigger.count() else loc.first, label)
@@ -875,26 +881,60 @@ class TP:
         if not hit["ok"]:
             raise StepFailed(f'No modo usuário real o clique em "{label}" cai em outro elemento ({hit["over"]}) que está por cima. '
                              "Uma pessoa não consegue clicar aqui; o preenchimento direto (fast) não percebe isso.")
+        if self.input_mode == "os":
+            self._os_input().click(x, y)
+            return
         self.page.mouse.move(x, y, steps=random.randint(8, 18))
         self._pause()
         self.page.mouse.click(x, y, delay=random.randint(40, 110))
+
+    def _os_input(self):
+        """Mouse/teclado reais do Windows, calibrados para a página atual (TP_OS_INPUT_DRYRUN=1: só planeja, não posta)."""
+        from . import osinput
+        if self._osi is None or self._osi.page is not self.page:
+            live = os.environ.get("TP_OS_INPUT_DRYRUN", "0") != "1"
+            try:
+                self._osi = osinput.make(self.page, live=live)
+                if live:
+                    self._osi.bring_to_front()
+                cal = self._osi.calibrate()
+            except osinput.OSInputUnavailable as e:
+                raise StepFailed(str(e)) from e
+            self.emit(type="log", level=20, message=f"Modo usuário real (Windows){'' if live else ' — simulação, nada postado'}: "
+                                                    f"calibração {cal}")
+        return self._osi
+
+    def _kb_press(self, combo: str) -> None:
+        if self.input_mode == "os":
+            self._os_input().press(combo.replace("Control", "ctrl").replace("Meta", "ctrl"))
+        else:
+            self.page.keyboard.press(combo)
+
+    def _kb_type(self, text: str) -> None:
+        if self.input_mode == "os":
+            self._os_input().type_text(text)
+        else:
+            self.page.keyboard.type(text)
 
     def _human_type(self, el, label: str, value: str) -> None:
         """Clica no campo, apaga o conteúdo com o teclado, digita tecla a tecla e sai com Tab (dispara blur/validação).
         Depois confere o que ficou no campo: máscara que come caractere, campo que só aceita colar etc."""
         self._human_click(el, label)
         mod = "Meta" if sys.platform == "darwin" else "Control"
-        self.page.keyboard.press(f"{mod}+A")
-        self.page.keyboard.press("Backspace")
-        for ch in value:
-            self.page.keyboard.type(ch)
-            time.sleep(random.uniform(0.03, 0.11))
+        self._kb_press(f"{mod}+A")
+        self._kb_press("Backspace")
+        if self.input_mode == "os":
+            self._os_input().type_text(value)       # já digita no ritmo de uma pessoa
+        else:
+            for ch in value:
+                self.page.keyboard.type(ch)
+                time.sleep(random.uniform(0.03, 0.11))
         self._pause(0.1, 0.3)
         try:
             got = el.input_value(timeout=1500)
         except Exception:  # noqa: BLE001 - contenteditable, componentes próprios
             got = None
-        self.page.keyboard.press("Tab")
+        self._kb_press("Tab")
         if got is None:
             return
         secret = value in (self.credentials.get("senha"),)
@@ -915,7 +955,7 @@ class TP:
         if el:
             self.rec.mark_element(el)
             try:
-                if self.input_mode == "human":
+                if self.input_mode in ("human", "os"):
                     self._human_click(el, label)
                 else:
                     el.click()
@@ -977,7 +1017,7 @@ class TP:
                 else:
                     el.evaluate("(e, v) => { e.value = v; e.dispatchEvent(new Event('input', {bubbles: true}));"
                                 " e.dispatchEvent(new Event('change', {bubbles: true})); }", value)
-            elif self.input_mode == "human":
+            elif self.input_mode in ("human", "os"):
                 self._human_type(el, label, value)
             else:
                 el.fill(value)
@@ -1011,9 +1051,9 @@ class TP:
         if not el:
             raise StepFailed(f'Lista "{label}" não encontrada')
         self.rec.mark_element(el)
-        if self.input_mode == "human":
+        if self.input_mode in ("human", "os"):
             self._human_click(el, label)       # a pessoa abre a lista antes de escolher
-            self.page.keyboard.press("Escape")
+            self._kb_press("Escape")
         for attempt in ({"label": value}, {"value": value}):
             try:
                 el.select_option(**attempt, timeout=2000)
@@ -1037,7 +1077,7 @@ class TP:
             try:
                 if loc.count() > 0:
                     self.rec.mark_element(loc.first)
-                    if self.input_mode == "human" and loc.first.is_checked() != on:
+                    if self.input_mode in ("human", "os") and loc.first.is_checked() != on:
                         self._human_click(loc.first, label)
                         if loc.first.is_checked() != on:
                             raise StepFailed(f'Clique do usuário em "{label}" não mudou a marcação')
@@ -1132,7 +1172,14 @@ class TP:
         return r
 
     def wait(self, seconds: float) -> None:
-        time.sleep(seconds)
+        """Espera fixa, limitada (TP_MAX_WAIT_S, padrão 120 s): uma espera enorme por engano (ex.: milissegundos lidos como
+        segundos) travaria a máquina de execução por horas."""
+        s = float(seconds)
+        cap = float(os.environ.get("TP_MAX_WAIT_S", "120"))
+        if s > cap:
+            self.emit(type="log", level=30, message=f"Espera de {s:g} s limitada a {cap:g} s")
+            s = cap
+        time.sleep(max(0.0, s))
 
     CAPTURE_RX = [
         r"(protocolo|n[uú]mero do sinistro|sinistro|registro|ticket|chamado|pedido|solicita[cç][aã]o|processo|aviso)\s*(?:n[ºo°.]*)?\s*[:#nº°-]?\s*([A-Z]{0,6}[-/]?\d[\d./-]{3,}[A-Z0-9]*)",

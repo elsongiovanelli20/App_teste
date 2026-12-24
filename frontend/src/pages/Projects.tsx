@@ -244,7 +244,7 @@ function ProjectExecutions({ projectId }: { projectId: number }) {
   return <Card><div className="tablewrap"><table className="click"><thead><tr><th>Execução</th><th>Plano</th><th>Preenchimento</th><th>Resultado</th><th>Efetividade</th><th>Duração</th><th>Início</th></tr></thead><tbody>
     {ex.data.map(e => <tr key={e.id} onClick={() => openRoute(`#/execucoes/${e.id}`, `Execução ${e.code}`)} tabIndex={0} onKeyDown={ev => ev.key === "Enter" && openRoute(`#/execucoes/${e.id}`, `Execução ${e.code}`)}>
       <td><b className="mono">{e.code}</b>{e.build_label && <div className="sub">build {e.build_label}</div>}</td><td>{planLabel(e.plan, e.version)}</td>
-      <td>{e.input_mode === "human" ? "usuário real" : "direto"}</td>
+      <td>{e.input_mode === "human" ? "usuário real" : e.input_mode === "os" ? "Windows real" : "direto"}</td>
       <td><Status s={e.status} label={e.summary?.total ? `${e.summary.passed}/${e.summary.total}${e.summary.regression ? ` · ${e.summary.regression} regr.` : ""}` : undefined} /></td>
       <td>{e.summary?.effectiveness ? <Chip kind={e.summary.effectiveness.verdict === "efetivo" ? "ok" : e.summary.effectiveness.verdict === "não efetivo" ? "bad" : "warn"}>{e.summary.effectiveness.score} · {e.summary.effectiveness.verdict}</Chip> : "—"}</td>
       <td className="num">{fmtDur(e.duration_s)}</td><td>{fmtDate(e.started_at ?? e.queued_at)}</td></tr>)}

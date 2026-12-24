@@ -12,3 +12,4 @@ colorama
 pywin32
 comtypes
 truststore
+websockets

@@ -172,6 +172,7 @@ function RunModal({ planId, cases, onClose }: { planId: number; cases: any[]; on
           <input type="radio" name="mode" checked={mode === k} onChange={() => setMode(k)} /><span><b>{t}</b><br /><span className="sub">{d}</span></span></label>)}</div>
     <label className="f">Como preencher os formulários<select value={input} onChange={e => setInput(e.target.value)}>
       <option value="fast">Direto (mais rápido)</option><option value="human">Como usuário real (mouse e teclado)</option>
+      <option value="os">Mouse e teclado REAIS do Windows (quando o Playwright não serve: a máquina fica ocupada; não mexa no mouse)</option>
       <option value="both">Os dois, pareados, e comparar (pega máscara, evento de teclado, validação no blur)</option></select></label>
     <label className="f">Navegador<select value={browser} onChange={e => setBrowser(e.target.value)}>
       <option value="">Automático — isolado, ou janela anônima/InPrivate quando o app exige (decidido ao gerar o plano)</option>

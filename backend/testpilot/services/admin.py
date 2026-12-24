@@ -38,7 +38,8 @@ async def license_history(ctx: Ctx) -> list[dict]:
 
 # ---------------- configurações ----------------
 SETTING_KEYS = {"paths", "evidence", "execution", "ai_policy", "queue_priority", "agents", "defects", "notifications", "ai_guard"}
-AGENT_ENGINES = {"builtin", "picoclaw"}
+AGENT_ENGINES = {"builtin", "picoclaw", "freefall"}
+FREEFALL_EXECUTORS = {"playwright", "os"}
 
 
 def _validate_agents(value: dict) -> dict:
@@ -46,8 +47,28 @@ def _validate_agents(value: dict) -> dict:
     out: dict = {}
     if "engine" in value:
         if value["engine"] not in AGENT_ENGINES:
-            raise AppError("bad_setting", "Motor do agente: builtin ou picoclaw")
+            raise AppError("bad_setting", "Motor do agente: builtin, picoclaw ou freefall")
         out["engine"] = value["engine"]
+    if "freefall" in value:
+        ff = value["freefall"] or {}
+        if not isinstance(ff, dict):
+            raise AppError("bad_setting", "freefall: objeto com provider, model, executor e max_turns")
+        o: dict = {}
+        if ff.get("provider"):
+            o["provider"] = str(ff["provider"])[:40]
+        if ff.get("model"):
+            o["model"] = str(ff["model"])[:120]
+        ex = ff.get("executor", "playwright")
+        if ex not in FREEFALL_EXECUTORS:
+            raise AppError("bad_setting", "freefall.executor: playwright ou os")
+        o["executor"] = ex
+        try:
+            o["max_turns"] = int(ff.get("max_turns", 15))
+        except (TypeError, ValueError):
+            raise AppError("bad_setting", "freefall.max_turns: número inteiro") from None
+        if not 1 <= o["max_turns"] <= 60:
+            raise AppError("bad_setting", "freefall.max_turns: entre 1 e 60")
+        out["freefall"] = o
     for k, lo, hi in (("max_minutes", 1, 240), ("max_actions_per_step", 1, 100), ("max_actions_total", 1, 2000)):
         if k in value:
             try:

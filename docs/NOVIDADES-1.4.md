@@ -210,3 +210,91 @@ PDD/SDD), sem geração de documentos duplicada e, ao reiniciar, os trabalhos qu
 
 **Início automático**: o servidor sobe ao entrar no Windows (atalho em Inicializar + tarefa "manter no ar" a cada 5 min) e o
 runner tem gatilho de logon. Agendamento vencido com a máquina desligada dispara uma vez quando o servidor volta.
+
+## 15. Motor de agente FreeFall, mouse e teclado reais do Windows e exploração de estados no mapeamento
+
+**FreeFall como motor de agente opcional** (`agents.engine = "freefall"`, ver `AGENTE-FREEFALL.md`).
+- Agente de tela: vê a imagem do navegador do teste e age por mouse e teclado.
+- O runner é o cliente do protocolo v1 do FreeFall. O cérebro roda isolado, com token de dono.
+- A chave fica no cofre e é entregue por caso, com auditoria.
+- Senhas ficam só nos marcadores `{{usuario}}`/`{{senha}}`.
+- Valem os mesmos limites e aprovações dos outros motores.
+- O veredito é do oráculo do plano, não do agente.
+
+**Modo de entrada `os`: mouse e teclado REAIS do Windows (SendInput)**, para apps em que o Playwright não serve.
+- Calibrado para a janela do navegador e compatível com DPI.
+- Para se alguém mexer no mouse ou trocar de janela.
+- Nunca registra o texto digitado.
+- Disponível ao executar um plano ("Mouse e teclado REAIS do Windows"), como executor do FreeFall e no pacote exportado
+  (`executar.py --windows`).
+- Simulação sem postar nada: `TP_OS_INPUT_DRYRUN=1`.
+
+**Mapeamento com estados de SPA** (inspirado no Crawljax).
+- Além dos links, o mapeamento aciona gatilhos de navegação: abas, `#`, `aria-controls`/`aria-expanded`, `<summary>`,
+  botões de abrir menu.
+- Nunca aciona submit nem rótulos de risco.
+- Desligável com `explore_states: false`.
+
+| App | Telas antes | Telas depois | Elementos antes → depois |
+|---|---|---|---|
+| Portal de Sinistros (protótipo) | 4 | **8** | 8 → **25** |
+| S11 (abas) | 1 | **2** | 2 → 4 |
+| S17 (SPA com telas ocultas) | 1 | **2** | 2 → 4 |
+| S07 (assistente "Continuar") e S10 (modal sem `aria-haspopup`) | 1 | 1 | sem mudança: são botões de ação, que o mapeamento não aciona por regra |
+
+**Correções encontradas na validação**:
+- `tp.wait` agora tem limite de 120 s. A espera pedida pela IA ao agente embutido passa a ser normalizada: "wait 2000" para
+  "espere 2 segundos" travava a máquina por 33 minutos.
+- O CHECK de `agent.sessions.engine` passou a aceitar `freefall`.
+
+### FreeFall: métrica de ganho
+Benchmark com **28 casos** dos 20 apps simulados, mais 2 casos novos em que o Playwright e os seletores não bastam:
+um botão desenhado em canvas e um controle que só se move arrastando.
+
+Regras do benchmark:
+- mesmos casos e mesmo navegador para todos os motores;
+- veredito pelas verificações do plano e pelo gabarito de defeitos intencionais;
+- o "done" do agente não conta;
+- credenciais fictícias;
+- modelo `gpt-6-luna` (o recomendado pelo FreeFall) para os dois agentes;
+- preço pela tabela do FreeFall: US$ 0,10 por milhão de tokens de entrada e US$ 0,50 de saída.
+
+| Motor | Entrada | Veredito correto | Tempo mediano/caso | Tempo total | Tokens (entrada/saída) | Custo |
+|---|---|---|---|---|---|---|
+| Script (kit determinístico) | passos estruturados do plano | **27/28 (96%)** | **7,1 s** | 224 s | 0 | US$ 0 |
+| Agente embutido + IA | passos em linguagem natural | 24/28 (86%) | 11,9 s | 356 s | 7,2 mil / 7,4 mil | US$ 0,004 |
+| **FreeFall** | passos em linguagem natural | **25/28 (89%)** | 14,8 s | 606 s | 217 mil / 9,9 mil | US$ 0,027 |
+| **Script + FreeFall onde o script não alcança** | — | **28/28 (100%)** | — | — | — | — |
+
+Leitura:
+- **Ganho real do FreeFall**:
+  - casos que nenhum outro motor resolveu: o controle de arrastar (S22);
+  - upload sem seletor (S08), resolvido com o arquivo da massa respondendo ao seletor de arquivos;
+  - o formulário de pagamento (S20 CT-002), em que o embutido não preencheu "Titular".
+  - Como reserva do script, leva o acerto de **96% para 100%**.
+- **Custo do ganho**: cerca de **30 vezes mais tokens** que o embutido (imagens) e cerca de 2,7 vezes o tempo do script.
+  Ainda assim, ~US$ 0,001 por caso.
+- **Onde o FreeFall errou**:
+  - S06: entrou em laço e estourou o orçamento de ações;
+  - S07 e S20 CT-001: o modelo devolveu resposta vazia ("the planner returned no text").
+  - Não houve falso positivo do agente: o oráculo pegou os três.
+- **Com `gpt-4.1-mini`**, o FreeFall errou a mira em canvas e arrastar (15 turnos sem concluir). O modelo importa mais que
+  o motor.
+- Limite do benchmark: **uma rodada por motor**. A diferença entre embutido (86%) e FreeFall (89%) é de 1 caso e não é
+  estatisticamente conclusiva. Já o arrastar (S22) se repetiu em todas as 4 rodadas: o FreeFall resolveu e os outros não.
+  No canvas (S21), o script e o embutido também acertaram, usando o OCR do kit como recurso de reserva.
+
+Recomendação:
+- manter o **script como padrão**;
+- usar o **FreeFall como reserva** para casos em que o script fica bloqueado: telas desenhadas, arrastar, componentes sem
+  rótulo, upload sem seletor;
+- em ambientes com dados reais, usar o FreeFall só com modelo local, porque ele envia imagens da tela.
+
+### Web crawling open source: comparação
+| Ferramenta | Licença | Para que serve | Serve ao Provixa? |
+|---|---|---|---|
+| Crawl4AI | Apache-2.0 | página → markdown para LLM, extração | Não para mapear telas de teste: produz conteúdo, não elementos acionáveis nem localizadores |
+| Firecrawl | AGPL-3.0 (núcleo) | raspagem/markdown como serviço | Não: AGPL contamina um produto distribuído, e o recurso anti-bot é da versão em nuvem |
+| Crawlee (Python) | Apache-2.0 | fila, repetição, concorrência, sessões sobre Playwright | Útil só se o mapeamento passar de centenas de telas; hoje o crawler é sequencial e suficiente |
+| Katana (ProjectDiscovery) | MIT | descoberta de endpoints/JS para segurança | Sim, como opção futura para os testes de segurança (superfície de API), não para o mapeamento de UI |
+| Crawljax | Apache-2.0 (Java) | grafo de estados de apps AJAX acionando eventos | **A ideia é a que falta**: aplicada ao crawler do Provixa (exploração de estados acima), sem trazer Java |

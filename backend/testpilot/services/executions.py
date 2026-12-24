@@ -64,8 +64,8 @@ async def start_execution(ctx: Ctx, *, plan_id: int, version_id: int | None = No
         async with connection() as conn:
             await conn.execute("UPDATE run.executions SET pair_id=$2 WHERE id=$1", a["execution_id"], b["execution_id"])
         return {**a, "pair": b, "input_mode": "both"}
-    if input_mode not in ("fast", "human"):
-        raise AppError("bad_input_mode", "Modo de entrada: fast, human ou both")
+    if input_mode not in ("fast", "human", "os"):
+        raise AppError("bad_input_mode", "Modo de entrada: fast, human, os (mouse e teclado reais do Windows) ou both")
     from testpilot.services.plans import load_version
 
     async with connection() as conn:
@@ -88,6 +88,8 @@ async def start_execution(ctx: Ctx, *, plan_id: int, version_id: int | None = No
             license_manager.ensure_module("scripts")
         if needs_agent and mode != "script":
             license_manager.ensure_module("agents")
+        # motor FreeFall: só máquinas com ele instalado pegam os casos de agente
+        agent_engine = ((await conn.fetchval("SELECT value FROM core.settings WHERE key='agents'")) or {}).get("engine", "builtin")
         art = await conn.fetchrow("SELECT id FROM code.artifacts WHERE version_id=$1 AND status='ready' ORDER BY revision DESC LIMIT 1", vid)
         env = await conn.fetchrow("SELECT * FROM core.environments WHERE project_id=$1 AND ($2::text IS NULL OR name=$2) ORDER BY id LIMIT 1",
                                   p["project_id"], environment)
@@ -148,7 +150,9 @@ async def start_execution(ctx: Ctx, *, plan_id: int, version_id: int | None = No
                 continue
             await queue.enqueue(conn, kind="agent_session" if effective == "agent" else "case_run", target="runner",
                                 project_id=p["project_id"], execution_id=eid, priority=priority,
-                                requires=_requires(c, effective, app_type) + (["user_browser"] if bmode in ("profile", "attach") else []),
+                                requires=_requires(c, effective, app_type) + (["user_browser"] if bmode in ("profile", "attach") else [])
+                                + (["os_input"] if input_mode == "os" else [])
+                                + (["freefall"] if effective == "agent" and agent_engine == "freefall" else []),
                                 locks=locks, max_attempts=2,
                                 payload={"case_run_id": cr, "case_code": c["code"], "artifact_id": art_id,
                                          "test_file": f"tests/test_{_slug(c['code'])}.py", "mode": effective,
@@ -441,6 +445,10 @@ async def handle_runner_event(machine_id: int, ev: dict[str, Any]) -> dict:
             ev["approval_id"] = aid
         elif t == "agent_session_finished":
             await conn.execute("UPDATE agent.sessions SET status=$2, finished_at=now() WHERE id=$1", ev["session_id"], ev.get("status", "finished"))
+            usage = (ev.get("summary") or {}).get("usage") or {}
+            if usage:   # motor FreeFall: tokens do modelo planejador (o embutido registra os dele em ai.calls)
+                await conn.execute("UPDATE agent.sessions SET tokens_in=$2, tokens_out=$3 WHERE id=$1", ev["session_id"],
+                                   int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0))
         if t in ("log", "step", "case_finished", "case_started"):
             if t == "log":
                 raw_lvl = ev.get("level", 20)

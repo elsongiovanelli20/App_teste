@@ -52,8 +52,21 @@ function AgentEngineCard({ value, onSave }: { value: any; onSave: (k: string, v:
     <div className="stack">
       <div className="kinds" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))" }}>
         {opt("builtin", "Embutido (recomendado)", "Interpreta os passos em português e pede à IA do servidor só o que não entender. Usa a rota “Agentes de execução” acima, com mascaramento e orçamento.")}
+        {opt("freefall", "FreeFall (opcional)", "Agente de tela: vê a imagem da página e age por mouse e teclado, como uma pessoa. Bom para telas que não se descrevem bem por texto (canvas, componentes sem rótulo). Precisa do FreeFall instalado na máquina de execução.")}
         {opt("picoclaw", "PicoClaw (opcional)", "Agente externo, para casos abertos e com muitos passos. Precisa do picoclaw instalado na máquina de execução e com provedor de IA próprio. Mesmos limites e aprovações.")}
       </div>
+      {v.engine === "freefall" && <div className="stack">
+        <div className="msg warn">O FreeFall envia a IMAGEM da tela do navegador do teste ao modelo escolhido (o mascaramento de texto do Provixa não
+          se aplica a imagens). Use em ambientes com dados fictícios ou aponte para um modelo local (Ollama). Senhas nunca vão: o modelo vê só {"{{senha}}"}.</div>
+        <div className="grid g3">
+          <label className="f">Provedor (código em Motor de IA)<input value={v.freefall?.provider ?? "openai"} onChange={e => setV({ ...v, freefall: { ...v.freefall, provider: e.target.value } })} /></label>
+          <label className="f">Modelo com visão<input value={v.freefall?.model ?? ""} placeholder="gpt-4.1-mini" onChange={e => setV({ ...v, freefall: { ...v.freefall, model: e.target.value } })} /></label>
+          <label className="f">Turnos máximos por caso<input type="number" min={1} max={60} value={v.freefall?.max_turns ?? 15} onChange={e => setV({ ...v, freefall: { ...v.freefall, max_turns: Number(e.target.value) } })} /></label>
+        </div>
+        <label className="f">Quem executa as ações<select value={v.freefall?.executor ?? "playwright"} onChange={e => setV({ ...v, freefall: { ...v.freefall, executor: e.target.value } })}>
+          <option value="playwright">Mouse e teclado do navegador de teste (não usa o seu cursor)</option>
+          <option value="os">Mouse e teclado REAIS do Windows (para apps em que o Playwright não serve; a máquina fica ocupada)</option></select></label>
+      </div>}
       {v.engine === "picoclaw" && <div className="msg warn">O PicoClaw usa a IA configurada nele (fora do roteamento, do mascaramento e do orçamento do Provixa). Para dados sensíveis, aponte-o para um modelo local.</div>}
       <div className="grid g3">
         <label className="f">Tempo máximo por caso (min)<input type="number" min={1} max={240} value={v.max_minutes ?? 45} onChange={e => setV({ ...v, max_minutes: Number(e.target.value) })} /></label>

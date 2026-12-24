@@ -74,7 +74,26 @@ def detect_capabilities(cfg: dict) -> list[str]:
     caps.append("agent")  # o agente embutido sempre existe (usa a IA do servidor ou o planejador determinístico)
     if shutil.which("picoclaw"):
         caps.append("picoclaw")
+    try:   # FreeFall (opcional, MIT): agente de tela, instalado num ambiente isolado do Provixa
+        from tprunner.engines.freefall import freefall_exe
+        if freefall_exe(cfg):
+            caps.append("freefall")
+    except Exception:  # noqa: BLE001
+        pass
+    # mouse e teclado reais do Windows: só numa sessão de usuário (serviço do Windows não tem área de trabalho)
+    if sys.platform == "win32" and cfg.get("os_input", True) is not False and _interactive_desktop():
+        caps.append("os_input")
     return caps
+
+
+def _interactive_desktop() -> bool:
+    try:
+        import ctypes
+        sid = ctypes.c_ulong(0)
+        ok = ctypes.windll.kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(sid))  # type: ignore[attr-defined]
+        return bool(ok) and sid.value != 0          # sessão 0 = serviços: sem tela nem mouse
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _playwright_browser_installed() -> bool:

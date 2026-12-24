@@ -1,5 +1,10 @@
 """Exploração do app ao vivo (mapeamento). Não envia formulários nem clica em ações: só navega por links e lê a tela.
 
+Estados de SPA (inspirado no Crawljax, que modela o app como um grafo de estados): além dos links, a exploração aciona
+GATILHOS DE NAVEGAÇÃO da própria tela — abas, links "#", elementos com aria-controls/aria-expanded, <summary>, botões que
+abrem modal — e guarda cada estado novo (assinatura do que ficou visível) como uma tela. Nunca aciona submit de formulário
+nem rótulos de risco (enviar, excluir, pagar...); cada gatilho parte da tela recarregada (profundidade 1, limitada).
+
 Web (Playwright): para cada campo/botão/link coleta data-testid, id, name, rótulo, papel, CSS, XPath, posição (bbox),
 ordem de Tab e um recorte de imagem do elemento (para clique por imagem quando não houver seletor).
 Desktop Windows (pywinauto/UI Automation): ver tprunner.desktop.explore.
@@ -10,7 +15,7 @@ import re
 import base64
 from urllib.parse import urljoin, urlparse
 
-JS = """() => {
+JS = r"""() => {
   const lab = el => { if (el.labels && el.labels.length) return el.labels[0].innerText.trim();
     return el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || ''; };
   const xp = el => { if (el.id) return `//*[@id="${el.id}"]`; const parts = [];
@@ -44,6 +49,59 @@ JS = """() => {
   links.forEach(a => a.innerText.trim() && push(a, 'link', a.innerText.trim()));
   return {title: document.title, elements: out, links: links.map(a => a.href)};
 }"""
+
+
+TRIGGERS_JS = r"""() => {
+  const risky = /\b(enviar|salvar|gravar|excluir|apagar|remover|deletar|pagar|comprar|confirmar|finalizar|transferir|assinar|sair|logout|registrar|cadastrar|submit|delete|remove|pay|send|save)\b/i;
+  const sel = 'a[href^="#"],[role=tab],[aria-controls],[aria-expanded],summary,[data-bs-toggle],[data-toggle],nav button,[role=tablist] button,button[aria-haspopup]';
+  const seen = new Set(), out = [];
+  for (const e of document.querySelectorAll(sel)) {
+    if (seen.has(e)) continue; seen.add(e);
+    const r = e.getBoundingClientRect(); if (!r.width || !r.height || e.disabled) continue;
+    const t = (e.innerText || e.getAttribute('aria-label') || e.title || '').trim().slice(0, 60);
+    if (!t || risky.test(t)) continue;
+    if (e.closest('form') && (e.type === 'submit' || (e.tagName === 'BUTTON' && !e.getAttribute('type')))) continue;
+    const href = e.getAttribute('href'); if (href === '#' ) continue;
+    e.setAttribute('data-tp-trig', String(out.length)); out.push({n: out.length, label: t, href});
+    if (out.length >= 15) break;
+  }
+  return out;
+}"""
+SIG_JS = r"""() => [...document.querySelectorAll('h1,h2,h3,h4,label,button,input,select,textarea,a,[role=tab],[role=dialog],p,td,li')]
+  .filter(e => { const r = e.getBoundingClientRect(); return r.width && r.height && getComputedStyle(e).visibility !== 'hidden'; })
+  .map(e => e.tagName + ':' + (e.innerText || e.placeholder || e.name || '').trim().slice(0, 40)).join('|').slice(0, 20000)"""
+
+
+def _states(pg, url: str, cfg: dict, base_sig: str) -> list[dict]:
+    """Estados alcançáveis por um gatilho de navegação a partir da tela (profundidade 1)."""
+    if cfg.get("explore_states") is False:
+        return []
+    import hashlib
+    try:
+        trigs = pg.evaluate(TRIGGERS_JS)
+    except Exception:  # noqa: BLE001
+        return []
+    sigs, out = {hashlib.sha1(base_sig.encode()).hexdigest()}, []
+    for t in trigs:
+        try:
+            pg.goto(url, wait_until="domcontentloaded", timeout=15000)
+            pg.evaluate(TRIGGERS_JS)                           # remarca os gatilhos na tela recarregada
+            loc = pg.locator(f'[data-tp-trig="{t["n"]}"]').first
+            loc.click(timeout=3000)
+            pg.wait_for_timeout(400)
+            if urlparse(pg.url).netloc != urlparse(url).netloc:
+                continue
+            h = hashlib.sha1(pg.evaluate(SIG_JS).encode()).hexdigest()
+            if h in sigs:
+                continue
+            sigs.add(h)
+            data = pg.evaluate(JS)
+            frag = urlparse(pg.url).fragment
+            out.append({"route": (urlparse(pg.url).path or "/") + (f"#{frag}" if frag else ""), "title": data["title"],
+                        "elements": data["elements"], "state": t["label"], "via": f'acionar "{t["label"]}"', "links": data["links"]})
+        except Exception:  # noqa: BLE001
+            continue
+    return out
 
 
 NON_SCREEN = re.compile(r"\.(md|txt|pdf|docx?|xlsx?|csv|json|xml|zip|png|jpe?g|gif|svg|ico|webp|mp4|js|css|map)$", re.I)
@@ -93,5 +151,19 @@ def crawl(base_url: str, max_pages: int, cfg: dict, crops: bool = True) -> list[
             pages.append({"route": urlparse(url).path or "/", "title": data["title"], "elements": data["elements"], "screenshot_b64": shot,
                           "kind": "web"})
             queue += [urljoin(url, h) for h in data["links"] if h not in seen]
+            try:
+                base_sig = pg.evaluate(SIG_JS)
+            except Exception:  # noqa: BLE001
+                base_sig = ""
+            for st in _states(pg, url, cfg, base_sig):
+                if len(pages) >= max_pages:
+                    break
+                try:
+                    shot = base64.b64encode(pg.screenshot()).decode()
+                except Exception:  # noqa: BLE001
+                    shot = None
+                pages.append({"route": st["route"], "title": st["title"], "elements": st["elements"], "screenshot_b64": shot,
+                              "kind": "web", "state": st["state"], "via": st["via"]})
+                queue += [urljoin(url, h) for h in st["links"] if h not in seen]
         b.close()
     return pages

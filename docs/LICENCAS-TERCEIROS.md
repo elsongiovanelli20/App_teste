@@ -27,5 +27,7 @@ Nenhum componente exige pagamento ou licença comercial. Todos permitem uso come
 | Tkinter (Tcl/Tk) | interface do gerador de licenças | PSF / BSD |
 | NSIS | instalador | zlib |
 | PicoClaw (opcional, não incluído) | orquestrador de agente leve via MCP | MIT |
+| FreeFall 0.3 (opcional, não incluído) | agente de tela (motor de agente "freefall"), num ambiente Python isolado | MIT |
+| websockets | cliente do protocolo do FreeFall no runner | BSD-3 |
 
 Modelos de IA locais (Ollama, LM Studio, vLLM) são opcionais e instalados à parte. Verifique a licença de cada modelo escolhido. Llama, Qwen e Mistral têm licenças próprias, e a maioria permite uso comercial.

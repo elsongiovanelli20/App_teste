@@ -9,7 +9,7 @@ import { Shot, useViewer, ViewFile, viewOf } from "../viewer";
 
 const SEV: Record<string, [string, string]> = { critical: ["bad", "crítica"], high: ["bad", "alta"], medium: ["warn", "média"], low: ["nt", "baixa"], info: ["nt", "info"] };
 export const Sev = ({ s }: { s: string }) => <Chip kind={(SEV[s] ?? ["nt"])[0]}>{(SEV[s] ?? ["", s])[1]}</Chip>;
-const MODE = (m?: string) => m === "human" ? "usuário real (digitação)" : "preenchimento direto";
+const MODE = (m?: string) => m === "human" ? "usuário real (digitação)" : m === "os" ? "mouse e teclado reais (Windows)" : "preenchimento direto";
 
 function QualityChips({ q }: { q: any }) {
   if (!q) return null;

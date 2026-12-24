@@ -473,6 +473,9 @@ def main():
     ap.add_argument("--linhas", help="linhas da massa, ex.: 1-3,7")
     ap.add_argument("--visivel", action="store_true", help="mostra o navegador")
     ap.add_argument("--humano", action="store_true", help="digita e clica como uma pessoa (mais lento)")
+    ap.add_argument("--windows", action="store_true",
+                    help="usa o mouse e o teclado REAIS do Windows (para apps em que o Playwright não serve); "
+                         "não mexa no mouse durante o teste: o teste para se você mexer")
     ap.add_argument("--verificar", action="store_true", help="só confere o pacote, sem abrir o app")
     ap.add_argument("--sem-perguntas", action="store_true", help="não pergunta credenciais (falha o passo que precisar)")
     a = ap.parse_args()
@@ -501,7 +504,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     os.environ.update(TP_EVENTS_FILE=str(out / "events.jsonl"), TP_EVIDENCE_DIR=str(out / "evidencias"),
                       TP_OBJECTS=str(ROOT / "objects.json"), TP_HEADLESS="0" if a.visivel else "1",
-                      TP_INPUT_MODE="human" if a.humano else os.environ.get("TP_INPUT_MODE", "fast"))
+                      TP_INPUT_MODE="os" if a.windows else "human" if a.humano else os.environ.get("TP_INPUT_MODE", "fast"))
     args = [sys.executable, "-m", "pytest", "-q", "--no-header", "-rN", f"--junitxml={out / 'junit.xml'}"]
     if a.casos:
         files = [c["file"] for c in META["cases"] if c["code"] in {x.strip().upper() for x in a.casos.split(",")}]

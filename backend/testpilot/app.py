@@ -457,6 +457,10 @@ def create_app(*, start_background: bool = True) -> FastAPI:
                     async with connection() as conn:
                         agent_cfg = await conn.fetchval("SELECT value FROM core.settings WHERE key='agents'") or {}
         extra = {"guardrails": agent_cfg, "engine": (agent_cfg or {}).get("engine", "builtin")} if agent_cfg is not None else {}
+        if extra.get("engine") == "freefall":
+            from testpilot.services import freefall_cfg
+            async with connection() as conn:
+                extra["freefall"] = await freefall_cfg.resolve(conn, agent_cfg)
         return jsonable({"jobs": [{"id": j["id"], "kind": j["kind"], "attempt": j["attempts"], **j["payload"],
                                    **(extra if j["payload"].get("mode") == "agent" else {}),
                                    "evidence": evidence_cfg or {},
@@ -586,6 +590,26 @@ def create_app(*, start_background: bool = True) -> FastAPI:
             if not ok:
                 raise Forbidden("secret_denied", "Credencial não pertence a um trabalho desta máquina")
             return {"value": await secret_value(conn, body["secret_id"])}
+
+    @app.post("/api/runner/freefall_key")
+    async def runner_freefall_key(body: dict, m: dict = Depends(runner)):
+        """Chave do provedor do FreeFall: só para um caso de agente que esta máquina está executando agora, com o motor
+        FreeFall ligado e a política de IA permitindo o provedor. Vai para o ambiente do processo; nunca para disco."""
+        from testpilot.security.auth import SYSTEM
+        from testpilot.services import freefall_cfg
+        from testpilot.services.audit import record
+        async with connection() as conn:
+            ok = await conn.fetchval("SELECT 1 FROM run.jobs WHERE id=$1 AND leased_by=$2 AND status='leased' "
+                                     "AND payload->>'mode'='agent'", body.get("job_id"), m["code"])
+            agents = await conn.fetchval("SELECT value FROM core.settings WHERE key='agents'") or {}
+            if not ok or agents.get("engine") != "freefall":
+                raise Forbidden("secret_denied", "Nenhum caso do FreeFall desta máquina em execução")
+            cfg = await freefall_cfg.resolve(conn, agents)
+            if cfg.get("error"):
+                raise Forbidden("freefall_provider", cfg["error"])
+            await record(Ctx(principal=SYSTEM), action="agents.freefall_key", target_kind="job", target_id=str(body.get("job_id")),
+                         details={"machine": m["code"], "provider": cfg["provider_code"]}, conn=conn)
+            return {"env": await freefall_cfg.key_env(conn, cfg["provider_code"])}
 
     # ---------- webhooks (Git e BPM) ----------
     @app.post("/api/hooks/{source}/{project_key}")
