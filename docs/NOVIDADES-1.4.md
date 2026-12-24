@@ -150,6 +150,20 @@
 - As abas do projeto quebram a linha em vez de esconder as últimas.
 - O tempo para abrir página subiu para 45 s (`TP_NAV_TIMEOUT_S`). Apps que carregam CSS e JS de CDN estouravam
   10 s.
+- Exceção JavaScript não tratada durante um passo **reprova o passo** (antes o caso podia passar com a tela quebrada).
+  Para desligar: `TP_FAIL_ON_PAGEERROR=0`.
+- Erro de favicon ausente não conta mais como erro de JavaScript.
+- A triagem mantém o texto entre aspas: "202412-003 não encontrado" e "202408-006 não encontrado" são defeitos
+  diferentes, não um só.
+- Falhas de segurança (XSS, acesso sem login, upload proibido aceito) e exceções JavaScript são classificadas como
+  defeito de **produto**.
+- Efetividade mais honesta:
+  - o requisito só conta como exercitado se o caso concluiu (passou ou falhou);
+  - caso bloqueado pela ferramenta pesa na dimensão "ambiente";
+  - listagem de pasta do servidor e arquivos (.md, .png, .pdf...) não contam como telas.
+- A página Evidências abre direto na última rodada concluída.
+- O rótulo do plano não repete a versão ("v1 v1").
 
-O exemplo completo está em `exemplos\sinistros\plano-sinistros.txt`: 15 casos em 4 suítes, cobrindo a abertura e o
-acompanhamento do sinistro e o atendimento do analista.
+O exemplo completo está em `exemplos\sinistros\plano-sinistros.txt`: 17 casos em 4 suítes, cobrindo a abertura e o
+acompanhamento do sinistro e o atendimento do analista. Inclui oráculos de conteúdo (a revisão não pode mostrar
+"Não informado"), verificação restrita ao card do sinistro, 2FA com dígito zero e placa no padrão antigo (RN-01).

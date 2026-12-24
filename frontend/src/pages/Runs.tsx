@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, fileUrl, fmtDate, fmtDur, openProtected } from "../api";
+import { api, fileUrl, fmtDate, fmtDur, openProtected, planLabel } from "../api";
 import { FailureClusters } from "./Triage";
 import { ExecutionView } from "./Run";
 import { Card, Chip, ExportButtons, Kpi, Modal, Page, Status, useAction, useApp, useCap, askText } from "../ui";
@@ -21,7 +21,7 @@ export function ExecutionsPage() {
     <ExportButtons kind="executions" filters={{ project_id: projectId, filter_value: st || null, last_days: 90 }} /></>}>
     <Card><div className="scroll"><table><thead><tr><th>Execução</th><th>Projeto</th><th>Plano</th><th>Tipos</th><th>Modo</th><th>Gatilho</th><th>Build</th><th>Resultado</th><th>Duração</th><th>Início</th></tr></thead><tbody>
       {(ex.data ?? []).map(e => <tr key={e.id} className="click" onClick={() => openExecution(panel, e.id, e.code)}>
-        <td className="mono"><b>{e.code}</b></td><td><Chip kind="info">{e.project_key}</Chip></td><td>{e.plan} {e.version}</td>
+        <td className="mono"><b>{e.code}</b></td><td><Chip kind="info">{e.project_key}</Chip></td><td>{planLabel(e.plan, e.version)}</td>
         <td>{e.test_types.join(", ")}</td><td>{e.mode}</td><td>{e.trigger}{e.trigger_ref?.commit ? ` ${String(e.trigger_ref.commit).slice(0, 7)}` : ""}</td><td>{e.build_label ?? "—"}</td>
         <td><Status s={e.status} label={e.summary?.total ? `${e.summary.passed}/${e.summary.total}${e.summary.regression ? ` · ${e.summary.regression} regr.` : ""}` : undefined} /></td>
         <td>{fmtDur(e.duration_s)}</td><td>{fmtDate(e.started_at ?? e.queued_at)}</td></tr>)}

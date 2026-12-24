@@ -165,6 +165,7 @@ class TP:
         self._pw = self._browser = self.page = None
         self._ctx = None
         self._attached = False
+        self._pageerrors: list[str] = []
         self._persistent = None
         self.app_kind = os.environ.get("TP_APP_KIND", "web")
         self._desktop = None
@@ -213,8 +214,14 @@ class TP:
         self.rec.step_begin(n, name)
         t0 = time.perf_counter()
         status, msg = "passed", None
+        err0 = len(self._pageerrors)
         try:
             yield
+            # exceção JavaScript não tratada durante o passo: a tela quebrou mesmo que o passo "tenha funcionado"
+            if self.page and os.environ.get("TP_FAIL_ON_PAGEERROR", "1") != "0":
+                self.page.wait_for_timeout(150)
+                if len(self._pageerrors) > err0:
+                    raise StepFailed(f"Exceção JavaScript não tratada na página durante o passo: {self._pageerrors[err0][:300]}")
         except AgentRequired:
             status, msg = "skipped", "Passo em linguagem natural: requer agente (modo híbrido)"
             raise
@@ -319,6 +326,7 @@ class TP:
         # abrir página espera mais que um passo: apps reais carregam CSS/JS de CDN antes do DOM ficar pronto
         self.page.set_default_navigation_timeout(max(self.timeout_ms, int(float(os.environ.get("TP_NAV_TIMEOUT_S", "45")) * 1000)))
         self.page.on("dialog", self._on_dialog)
+        self.page.on("pageerror", lambda e: self._pageerrors.append(self.rec.scrub(str(e))))
         self._ctx = ctx
         self.rec.attach(ctx, self.page)
         return self.page

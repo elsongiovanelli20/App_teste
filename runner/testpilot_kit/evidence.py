@@ -357,6 +357,9 @@ class Recorder:
         try:
             if msg.type in ("error", "warning", "assert"):
                 loc = msg.location or {}
+                # ícone da aba que o servidor não tem (404 do favicon) não é erro do app: só polui o sinal
+                if "favicon" in (loc.get("url") or "").lower() or ("favicon" in (msg.text or "").lower()):
+                    return
                 self._push(self.console, {"type": msg.type, "text": self.scrub(msg.text)[:800],
                                           "source": redact_url(loc.get("url") or "")[:300], "line": loc.get("lineNumber")})
         except Exception:  # noqa: BLE001

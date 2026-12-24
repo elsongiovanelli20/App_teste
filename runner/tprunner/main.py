@@ -305,19 +305,31 @@ class Runner:
             except Exception:  # noqa: BLE001
                 pass
 
+    _ws_locks: dict = {}
+    _ws_guard = threading.Lock()
+
     def _workspace(self, artifact_id: int) -> Path:
         d = self.work / "artefatos" / str(artifact_id)
-        if not (d / "conftest.py").exists():
+        with self._ws_guard:
+            lock = self._ws_locks.setdefault(artifact_id, threading.Lock())
+        with lock:                     # casos paralelos do mesmo artefato: um extrai, os outros esperam
+            if (d / "conftest.py").exists():
+                return d
             r = self.http.get(f"/api/runner/artifact/{artifact_id}.zip")
             r.raise_for_status()
-            d.mkdir(parents=True, exist_ok=True)
-            root = d.resolve()
+            tmp = d.with_name(f"{d.name}.tmp-{os.getpid()}")
+            shutil.rmtree(tmp, ignore_errors=True)
+            tmp.mkdir(parents=True)
+            root = os.path.normcase(os.path.abspath(tmp))
             with zipfile.ZipFile(io.BytesIO(r.content)) as z:
                 for member in z.namelist():      # nenhum arquivo do pacote pode cair fora da pasta do artefato
-                    target = (root / member).resolve()
-                    if target != root and root not in target.parents:
+                    target = os.path.normcase(os.path.abspath(os.path.join(root, member)))
+                    if os.path.isabs(member) or ":" in member or not (target == root or target.startswith(root + os.sep)):
+                        shutil.rmtree(tmp, ignore_errors=True)
                         raise RuntimeError(f"Pacote de artefato com caminho inválido: {member}")
-                z.extractall(d)
+                z.extractall(tmp)
+            shutil.rmtree(d, ignore_errors=True)  # resto de extração incompleta anterior
+            os.replace(tmp, d)                    # só aparece completo
         return d
 
     def _run_script(self, job: dict) -> None:

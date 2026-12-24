@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, fmtDate } from "../api";
+import { api, fmtDate, planLabel } from "../api";
 import { Card, Chip, Kpi, Page, Status, useAction, useApp, useCap, askText } from "../ui";
 
 export function VerdictsPage({ executionId }: { executionId: number | null }) {
@@ -18,7 +18,7 @@ export function VerdictsPage({ executionId }: { executionId: number | null }) {
   };
   return <Page kicker="Aceitação" title="Parecer da IA e contestação" sub="A IA julga cada resultado e anota o motivo. Se você discordar, ela reanalisa, ajusta o script ou o agente e reexecuta."
     actions={<select value={eid ?? ""} onChange={e => location.hash = `#/parecer/${e.target.value}`} style={{ width: 280 }} aria-label="Execução">
-      {(ex.data ?? []).map(e => <option key={e.id} value={e.id}>{e.code} · {e.plan} {e.version} · {e.status}</option>)}</select>}>
+      {(ex.data ?? []).map(e => <option key={e.id} value={e.id}>{e.code} · {planLabel(e.plan, e.version)} · {e.status}</option>)}</select>}>
     <section className="grid g5">
       <Kpi label="Aceitável" value={v.data?.counts.acceptable ?? 0} tone="var(--ok)" />
       <Kpi label="Não aceitável" value={v.data?.counts.not_acceptable ?? 0} tone="var(--bad)" />

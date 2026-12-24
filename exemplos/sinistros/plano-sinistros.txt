@@ -33,6 +33,20 @@ CT-001 Login interno com e-mail, senha e 2FA (REQ-001)
 - clicar "Confirmar"
 - verificar url contém "#dashboard"
 - verificar texto "Meus Sinistros"
+CT-016 Código 2FA com o dígito zero é aceito (REQ-001)
+- abrir /cenario-4-interno.html#auth-email
+- preencher "#auth-email" com "{{usuario}}"
+- preencher "#auth-password" com "{{senha}}"
+- clicar "Continuar"
+- verificar url contém "#auth-2fa"
+- preencher "css=.otp-input >> nth=0" com "1"
+- preencher "css=.otp-input >> nth=1" com "0"
+- preencher "css=.otp-input >> nth=2" com "2"
+- preencher "css=.otp-input >> nth=3" com "0"
+- preencher "css=.otp-input >> nth=4" com "3"
+- preencher "css=.otp-input >> nth=5" com "0"
+- clicar "Confirmar"
+- verificar url contém "#dashboard"
 CT-002 Painel exige login (REQ-002)
 - tipo: segurança
 - testar acesso sem login a "/cenario-4-interno.html#dashboard"
@@ -78,11 +92,16 @@ CT-006 Passo 2 - CEP preenche o endereço e libera o próximo passo (REQ-012)
 - verificar habilitado "#btn-proximo-passo4"
 CT-007 Revisão confirmada gera protocolo (REQ-013)
 - abrir /cenario-4-interno.html#sinistro-passo-6
+- verificar ausente "Não informado"
 - marcar "#checkbox-veracidade"
 - marcar "#checkbox-autorizacao"
 - clicar "#btn-enviar-revisao"
 - verificar url contém "#protocolo-gerado"
 - capturar protocolo
+CT-017 Passo 1 - placa no padrão antigo é aceita (RN-01)
+- abrir /cenario-4-interno.html#sinistro-passo-1
+- preencher "Placa do Veículo" com "ABC1234"
+- verificar campo "#license-plate" igual "ABC1234"
 CT-015 Passo 1 - responsável preenchido com massa gerada pelo Provixa.IA (REQ-010)
 - abrir /cenario-4-interno.html#sinistro-passo-1
 - preencher "Placa do Veículo" com "PQR8K56"
@@ -97,8 +116,7 @@ Suíte: Acompanhamento do status
 CT-008 Buscar sinistro por protocolo no painel (REQ-020)
 - abrir /cenario-4-interno.html#dashboard
 - preencher "Buscar por protocolo, placa..." com "202412-003"
-- verificar texto "202412-003"
-- verificar texto "Doc. Pendente"
+- verificar visível "css=.sinistro-card[data-protocolo='202412-003'][data-status='doc-pendente']"
 CT-009 Buscar sinistro pela placa sem hífen (REQ-020, RN-01)
 - tipo: usabilidade
 - abrir /cenario-4-interno.html#dashboard

@@ -43,8 +43,13 @@ def normalize(message: str) -> str:
     identifica a causa (textos entre aspas, nomes de campos e botões, tipo do erro)."""
     s = (message or "").strip().split("\n", 1)[0]          # 1ª linha: o resto costuma ser stack/log
     s = re.sub(r"Call log:.*", "", s, flags=re.S)
-    for rx, rep in _RX:
-        s = rx.sub(rep, s)
+    # o que está entre aspas é o valor que o testador escreveu (texto esperado, campo, protocolo): identifica a causa e fica
+    # como está; números variáveis fora das aspas viram <n>. Sem isso "202412-003" e "202408-006" caíam no mesmo grupo
+    parts = re.split(r'("[^"]*"|“[^”]*”)', s)
+    for i in range(0, len(parts), 2):
+        for rx, rep in _RX:
+            parts[i] = rx.sub(rep, parts[i])
+    s = re.sub(r"\s+", " ", "".join(parts))
     return s.strip()[:300] or "falha sem mensagem"
 
 
@@ -65,6 +70,8 @@ CATEGORIES = {
     "unknown": "A analisar",
 }
 _CLASS_RULES = [
+    # vulnerabilidade comprovada pela sonda de segurança é defeito do produto
+    ("product", re.compile(r"\bXSS\b|OWASP|abriu sem login|controle de acesso|upload proibido|exce[çc][ãa]o javascript", re.I)),
     # sinais do próprio app vêm antes de "timeout": um erro de JavaScript ou um 5xx da API que trava a tela é defeito do
     # produto, mesmo que o sintoma no teste seja "tempo esgotado" ou "elemento não encontrado"
     ("product", re.compile(r"\[erro de javascript|\[api respondeu 5\d\d|pageerror|typeerror|referenceerror|cannot read propert|"

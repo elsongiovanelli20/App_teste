@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { fmtDate, fmtDur } from "../api";
+import { fmtDate, fmtDur, planLabel } from "../api";
 import { Card, Icon, Kpi, Page, ProjectCard, Status, appTypeLabel, useApp, useCap } from "../ui";
 import { AddSources, EditProject, GitContent, NewProject } from "./Knowledge";
 import { GeneratePlan, openPlan } from "./Plans";
@@ -61,7 +61,7 @@ export function Dashboard() {
         <Card title="Execuções recentes" actions={<a href="#/execucoes">Ver todas</a>} style={{ flex: "2 1 560px" }}>
           <div className="scroll"><table><thead><tr><th>ID</th><th>Plano</th><th>Modo</th><th>Gatilho</th><th>Resultado</th><th>Duração</th><th>Quando</th></tr></thead>
             <tbody>{(ex.data ?? []).map(e => <tr key={e.id} className="click" onClick={() => openExecution(panel, e.id, e.code)}>
-              <td className="mono"><b>{e.code}</b></td><td>{e.plan} {e.version}</td><td>{e.mode}</td><td>{e.trigger}</td>
+              <td className="mono"><b>{e.code}</b></td><td>{planLabel(e.plan, e.version)}</td><td>{e.mode}</td><td>{e.trigger}</td>
               <td><Status s={e.status} label={e.summary?.total ? `${e.summary.passed}/${e.summary.total}${e.summary.regression ? ` · ${e.summary.regression} regressão` : ""}` : undefined} /></td>
               <td>{fmtDur(e.duration_s)}</td><td>{fmtDate(e.queued_at)}</td></tr>)}
               {!ex.data?.length && <tr><td colSpan={7} className="empty">Nenhuma execução ainda.</td></tr>}</tbody></table></div>

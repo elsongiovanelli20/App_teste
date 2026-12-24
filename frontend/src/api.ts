@@ -94,3 +94,9 @@ export function fmtBytes(n?: number | null) {
   while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
   return `${v.toFixed(v < 10 && i ? 1 : 0)} ${u[i]}`;
 }
+
+/** "Plano v1" + "v1" não vira "Plano v1 v1". */
+export function planLabel(plan?: string | null, version?: string | null): string {
+  const p = plan ?? "", v = version ?? "";
+  return !v || p.endsWith(v) ? p : `${p} ${v}`;
+}

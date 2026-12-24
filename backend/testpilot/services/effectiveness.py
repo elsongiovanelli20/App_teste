@@ -35,7 +35,7 @@ async def assess(conn, execution_id: int) -> dict:
     total = len(cases)
     dims: dict[str, dict] = {}
     # 1. requisitos: quantos requisitos do projeto têm caso ligado E executado nesta execução
-    reqs = await conn.fetch("""SELECT r.code, r.kind, bool_or(cr.status IS NOT NULL) executed, bool_or(cr.status='passed') passed
+    reqs = await conn.fetch("""SELECT r.code, r.kind, bool_or(cr.status IN ('passed','failed','error')) executed, bool_or(cr.status='passed') passed
                                FROM kb.requirements r LEFT JOIN plan.case_requirements x ON x.requirement_id=r.id
                                LEFT JOIN run.case_runs cr ON cr.case_id=x.case_id AND cr.execution_id=$2
                                WHERE r.project_id=$1 GROUP BY r.id, r.code, r.kind""", pid, execution_id)
@@ -101,8 +101,10 @@ async def assess(conn, execution_id: int) -> dict:
                           "gaps": pending[:30]}
     # 8. ambiente: falha de ambiente/dados não diz nada sobre o produto
     env_f = [c["case_code"] for c in cases if c["status"] in ("failed", "error") and classify(c["msg"] or "") in ("environment", "data", "automation")]
-    dims["environment"] = {"score": _pct(total - len(env_f), total), "value": f"{len(env_f)} falha(s) de ambiente, dados ou automação",
-                           "gaps": env_f[:30]}
+    tool_blocked = [c["case_code"] for c in cases if c["status"] == "blocked"]     # a ferramenta não conseguiu executar
+    dims["environment"] = {"score": _pct(total - len(env_f) - len(tool_blocked), total),
+                           "value": f"{len(env_f)} falha(s) de ambiente, dados ou automação · {len(tool_blocked)} caso(s) que a automação não executou",
+                           "gaps": (env_f + tool_blocked)[:30]}
     # áreas do escopo sem caso executado
     areas = [r["name"] for r in await conn.fetch("SELECT name FROM core.scope_areas WHERE project_id=$1", pid)]
     run_areas = {c["area"] for c in cases if c["area"]}

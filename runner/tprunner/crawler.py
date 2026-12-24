@@ -6,6 +6,7 @@ Desktop Windows (pywinauto/UI Automation): ver tprunner.desktop.explore.
 """
 from __future__ import annotations
 
+import re
 import base64
 from urllib.parse import urljoin, urlparse
 
@@ -36,6 +37,9 @@ JS = """() => {
 }"""
 
 
+NON_SCREEN = re.compile(r"\.(md|txt|pdf|docx?|xlsx?|csv|json|xml|zip|png|jpe?g|gif|svg|ico|webp|mp4|js|css|map)$", re.I)
+
+
 def crawl(base_url: str, max_pages: int, cfg: dict, crops: bool = True) -> list[dict]:
     from playwright.sync_api import sync_playwright
     host = urlparse(base_url).netloc
@@ -53,10 +57,18 @@ def crawl(base_url: str, max_pages: int, cfg: dict, crops: bool = True) -> list[
             if url in seen or urlparse(url).netloc != host:
                 continue
             seen.add(url)
+            if NON_SCREEN.search(urlparse(url).path):      # documento, imagem, pacote: não é tela do app
+                continue
             try:
-                pg.goto(url, wait_until="domcontentloaded", timeout=15000)
+                resp = pg.goto(url, wait_until="domcontentloaded", timeout=15000)
+                ctype = (resp.headers.get("content-type") if resp else "") or ""
+                if ctype and "html" not in ctype:
+                    continue
                 data = pg.evaluate(JS)
             except Exception:  # noqa: BLE001
+                continue
+            if re.match(r"^(directory listing for|index of)\b", (data.get("title") or "").strip(), re.I):
+                queue += [urljoin(url, h) for h in data["links"] if h not in seen]   # listagem de pasta do servidor: segue, não conta
                 continue
             if crops:
                 for el in data["elements"][:60]:

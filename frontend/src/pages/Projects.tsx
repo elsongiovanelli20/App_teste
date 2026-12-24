@@ -1,7 +1,7 @@
 // Projetos: cards com a saúde de cada app testado e, ao abrir, o espaço de trabalho do projeto com todas as
 // configurações em abas (escopo, fontes, telas, código, ambientes, planos, execuções, conformidade, massa, ajustes).
 import { useEffect, useState } from "react";
-import { api, fmtDate, fmtDur } from "../api";
+import { api, fmtDate, fmtDur, planLabel } from "../api";
 import { LineChart } from "../charts";
 import { Card, Chip, Icon, InPanel, Kpi, Loading, Page, Status, Tabs, appTypeLabel, projColor, useAction, useApp, useCap } from "../ui";
 import { Clarify, EditProject, EnvCard, GitContent, MappingPage, NewProject, Sources } from "./Knowledge";
@@ -100,7 +100,7 @@ function Summary({ p }: { p: any }) {
       <Card><LineChart title="Taxa de aprovação por dia" sub="% dos casos executados que passaram" series={[{ name: "Aprovação", points: series }]} unit="%" /></Card>
       <Card title="Últimas execuções" actions={<a href={`#/projetos/${p.id}/execucoes`}>Ver todas</a>}>
         <div className="list">{(ex.data ?? []).map(e => <a key={e.id} className="list-i" href={`#/execucoes/${e.id}`}>
-          <span><b className="mono">{e.code}</b> <span className="sub">{e.plan} {e.version} · {fmtDate(e.queued_at)}</span></span>
+          <span><b className="mono">{e.code}</b> <span className="sub">{planLabel(e.plan, e.version)} · {fmtDate(e.queued_at)}</span></span>
           <Status s={e.status} label={e.summary?.total ? `${e.summary.passed}/${e.summary.total}` : undefined} /></a>)}
           {!ex.data?.length && <div className="empty sm">Nenhuma execução. Gere e aprove um plano para executar.</div>}</div>
       </Card>
@@ -243,7 +243,7 @@ function ProjectExecutions({ projectId }: { projectId: number }) {
   if (!ex.data) return <Loading />;
   return <Card><div className="tablewrap"><table className="click"><thead><tr><th>Execução</th><th>Plano</th><th>Preenchimento</th><th>Resultado</th><th>Efetividade</th><th>Duração</th><th>Início</th></tr></thead><tbody>
     {ex.data.map(e => <tr key={e.id} onClick={() => { location.hash = `#/execucoes/${e.id}`; }} tabIndex={0} onKeyDown={ev => ev.key === "Enter" && (location.hash = `#/execucoes/${e.id}`)}>
-      <td><b className="mono">{e.code}</b>{e.build_label && <div className="sub">build {e.build_label}</div>}</td><td>{e.plan} {e.version}</td>
+      <td><b className="mono">{e.code}</b>{e.build_label && <div className="sub">build {e.build_label}</div>}</td><td>{planLabel(e.plan, e.version)}</td>
       <td>{e.input_mode === "human" ? "usuário real" : "direto"}</td>
       <td><Status s={e.status} label={e.summary?.total ? `${e.summary.passed}/${e.summary.total}${e.summary.regression ? ` · ${e.summary.regression} regr.` : ""}` : undefined} /></td>
       <td>{e.summary?.effectiveness ? <Chip kind={e.summary.effectiveness.verdict === "efetivo" ? "ok" : e.summary.effectiveness.verdict === "não efetivo" ? "bad" : "warn"}>{e.summary.effectiveness.score} · {e.summary.effectiveness.verdict}</Chip> : "—"}</td>

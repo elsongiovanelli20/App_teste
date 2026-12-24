@@ -10,7 +10,8 @@ export function EvidencePage({ id }: { id?: number }) {
   const [all, setAll] = useState(false);
   const pid = all ? null : projectId;
   const ex = useCap<any[]>("executions.list", { project_id: pid, limit: 60 }, { deps: [pid], poll: 15000 });
-  const sel = id ?? null;
+  // sem rodada escolhida, abre a última concluída (a tela não começa vazia)
+  const sel = id ?? (ex.data ?? []).find(e => !["queued", "running", "aborted"].includes(e.status))?.id ?? null;
   const cur = (ex.data ?? []).find(e => e.id === sel);
   const proj = projects.find(p => p.id === projectId);
   return <Page kicker="Evidências" title={cur ? `Evidências da execução ${cur.code}` : "Evidências"}
@@ -22,7 +23,7 @@ export function EvidencePage({ id }: { id?: number }) {
         {!ex.data ? <Loading /> : <ol className="steps" aria-label="Execuções">{ex.data.map(e => <li key={e.id}>
           <button className={`${e.status} ${sel === e.id ? "on" : ""}`} onClick={() => { location.hash = `#/evidencias/${e.id}`; }} aria-current={sel === e.id}>
             <span className={`dot ${e.status}`} aria-hidden /><span className="st-t"><b className="mono">{e.code} <Chip kind="nt">{e.project_key}</Chip></b>
-              <span className="sub">{e.plan} {e.version} · {fmtDate(e.queued_at)}</span>
+              <span className="sub">{e.plan}{String(e.plan ?? "").endsWith(String(e.version)) ? "" : ` ${e.version}`} · {fmtDate(e.queued_at)}</span>
               <span className="sub"><Status s={e.status} label={e.summary?.total ? `${e.summary.passed}/${e.summary.total}` : undefined} /></span></span></button></li>)}
           {!ex.data.length && <li className="empty sm">Nenhuma execução ainda.</li>}</ol>}
       </Card>
