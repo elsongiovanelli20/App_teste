@@ -665,7 +665,8 @@ class TP:
         if os.environ.get("TP_SECURITY_ACTIVE") != "1":
             raise AgentRequired("Sondagem de segurança ativa desligada neste ambiente (Projeto > Ambientes > Segurança ativa)")
 
-    XSS_PAYLOAD = '<img src=x onerror="window.__tpXss=\'{tag}\'">"><svg onload="window.__tpXss=\'{tag}\'">'
+    # imagem data: inválida dispara onerror sem pedir nada ao servidor (src=x gerava um 404 falso no console do app)
+    XSS_PAYLOAD = '<img src="data:image/png;base64,tp" onerror="window.__tpXss=\'{tag}\'">"><svg onload="window.__tpXss=\'{tag}\'">'
 
     def probe_xss(self, label: str) -> None:
         """Preenche o campo com um marcador inofensivo (não faz requisição nem altera nada além do texto).

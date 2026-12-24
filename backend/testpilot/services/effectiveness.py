@@ -31,7 +31,7 @@ def _pct(a: int, b: int) -> int | None:
 
 
 async def assess(conn, execution_id: int) -> dict:
-    from testpilot.services.triage import classify
+    from testpilot.services.triage import classify, normalize
     e = await conn.fetchrow("SELECT id, project_id, pair_id, input_mode FROM run.executions WHERE id=$1", execution_id)
     pid = e["project_id"]
     cases = await conn.fetch("""SELECT cr.id, cr.case_code, cr.case_id, cr.status, cr.attempt, cr.autocorrected, cr.error->>'message' msg,
@@ -148,14 +148,22 @@ async def assess(conn, execution_id: int) -> dict:
     if critical_gaps and verdict == "efetivo":
         verdict = "parcialmente efetivo"
     # liberação (só quando o teste é confiável)
-    prod_fail = [c["case_code"] for c in cases if c["status"] in ("failed", "error") and c["case_code"] not in env_f]
+    failed = [c for c in cases if c["status"] in ("failed", "error") and c["case_code"] not in env_f]
+    # falha "a analisar" (sem causa provável) não é contada como defeito de produto: vai para análise humana
+    to_analyze = [c["case_code"] for c in failed if classify(c["msg"] or "") == "unknown"]
+    prod_fail = [c["case_code"] for c in failed if c["case_code"] not in to_analyze]
+    # a decisão conta DEFEITOS, não casos: a mesma exceção em 3 casos é 1 causa
+    causes: dict[str, list[str]] = {}
+    for c in failed:
+        if c["case_code"] in prod_fail:
+            causes.setdefault(normalize(c["msg"] or c["case_code"]), []).append(c["case_code"])
     crit_fail = [c["case_code"] for c in cases if c["status"] in ("failed", "error") and c["priority"] == "critical"]
     # vulnerabilidade comprovada ou smoke quebrado bloqueiam a versão, qualquer que seja a prioridade escrita no caso
     sec_fail = [c["case_code"] for c in cases if c["status"] == "failed" and c["case_code"] in prod_fail
                 and (SECURITY_RX.search(c["msg"] or "") or "security" in (c["kinds"] or []))]
     smoke_fail = [c["case_code"] for c in cases if c["status"] in ("failed", "error") and c["case_code"] in prod_fail
                   and "smoke" in (c["kinds"] or [])]
-    many = total >= 5 and len(prod_fail) / total > 0.3
+    many = total >= 5 and len(causes) / total > 0.3
     blockers = []
     if crit_fail:
         blockers.append(f"falha em caso crítico: {', '.join(crit_fail[:5])}")
@@ -164,13 +172,14 @@ async def assess(conn, execution_id: int) -> dict:
     if smoke_fail:
         blockers.append(f"caminho principal (smoke) quebrado: {', '.join(smoke_fail[:5])}")
     if many:
-        blockers.append(f"{len(prod_fail)} de {total} casos com falha de produto (mais de 30%)")
+        blockers.append(f"{len(causes)} defeitos de produto distintos em {total} casos (mais de 30%)")
     if verdict == "não efetivo":
         release = {"decision": "sem base para decidir", "why": "o teste não cobriu o suficiente para afirmar que a versão está boa ou ruim"}
     elif blockers:
         release = {"decision": "não liberar", "why": "; ".join(blockers)}
-    elif prod_fail or pending:
-        release = {"decision": "liberar com ressalvas", "why": f"{len(prod_fail)} falha(s) de produto e {len(pending)} parecer(es) pendente(s)"}
+    elif prod_fail or pending or to_analyze:
+        release = {"decision": "liberar com ressalvas", "why": f"{len(causes)} defeito(s) de produto, {len(to_analyze)} falha(s) a analisar "
+                                                                f"e {len(pending)} parecer(es) pendente(s)"}
     elif verdict == "efetivo":
         release = {"decision": "liberar", "why": "teste efetivo e sem falhas de produto"}
     else:
@@ -194,6 +203,8 @@ async def assess(conn, execution_id: int) -> dict:
         actions.append(f"{len(mode_diff)} caso(s) mudam de resultado entre preenchimento direto e digitação: investigar máscaras/eventos.")
     if not pair:
         actions.append("Rodar também no modo usuário real (digitação) para pegar falhas que o preenchimento direto esconde.")
+    release["defects"] = [{"cause": k[:200], "cases": v} for k, v in causes.items()]
+    release["to_analyze"] = to_analyze
     return {"score": score, "verdict": verdict, "critical_gaps": critical_gaps, "release": release,
             "dimensions": [{"id": k, "label": LABEL[k], "weight": WEIGHTS[k], **d} for k, d in dims.items()],
             "area_gaps": area_gaps, "mode_diff": mode_diff, "actions": actions}

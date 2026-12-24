@@ -15,6 +15,9 @@ from testpilot.licensing.manager import license_manager
 from testpilot.services.admin import project_dir
 from testpilot.services.audit import record
 
+# Versão do critério de avaliação (o que reprova um passo). Suba ao mudar regra que torna reprovável o que antes
+# passava — 2: exceção JavaScript não tratada reprova o passo (1.4).
+CRITERIA_VERSION = 2
 FINAL = ("passed", "failed", "error", "skipped", "blocked", "aborted")
 
 
@@ -109,10 +112,11 @@ async def start_execution(ctx: Ctx, *, plan_id: int, version_id: int | None = No
                        ({"agent"} if needs_agent and mode != "script" else set()))
         eid = await conn.fetchval(
             """INSERT INTO run.executions (code, project_id, plan_id, version_id, artifact_id, environment_id, schedule_id, trigger,
-                   trigger_ref, mode, test_types, priority, build_label, baseline_id, case_filter, requested_by, root_path, input_mode, pair_id)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING id""",
+                   trigger_ref, mode, test_types, priority, build_label, baseline_id, case_filter, requested_by, root_path, input_mode, pair_id,
+                   criteria_version)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING id""",
             code, p["project_id"], plan_id, vid, art_id, env["id"] if env else None, schedule_id, trigger, trigger_ref or {},
-            mode, types, priority, build_label, baseline, case_codes, ctx.principal.user_id, str(root), input_mode, pair_of)
+            mode, types, priority, build_label, baseline, case_codes, ctx.principal.user_id, str(root), input_mode, pair_of, CRITERIA_VERSION)
         locks = [f"env:{env['id']}:write"] if env and env["write_lock"] else []
         bypass_secret = await conn.fetchval("SELECT id FROM sec.secrets WHERE ref=$1", (env["bypass"] or {}).get("secret_ref")) \
             if env and (env["bypass"] or {}).get("secret_ref") else None
@@ -362,7 +366,9 @@ async def handle_runner_event(machine_id: int, ev: dict[str, Any]) -> dict:
                 await conn.execute("UPDATE run.executions SET status='waiting_human' WHERE id=$1", cr["execution_id"])
         elif t == "case_finished" and cr:
             status = ev["status"]
-            e = await conn.fetchrow("SELECT baseline_id FROM run.executions WHERE id=$1", cr["execution_id"])
+            e = await conn.fetchrow("""SELECT x.baseline_id, x.criteria_version = b.criteria_version same_criteria
+                                       FROM run.executions x LEFT JOIN run.executions b ON b.id=x.baseline_id WHERE x.id=$1""",
+                                    cr["execution_id"])
             b = await conn.fetchrow("SELECT status, case_id FROM run.case_runs WHERE execution_id=$1 AND case_code=$2 ORDER BY id DESC LIMIT 1",
                                     e["baseline_id"], cr["case_code"]) if e["baseline_id"] else None
             # regressão = o MESMO teste (mesmos passos) passava na baseline e agora falha; caso alterado é falha nova
@@ -370,7 +376,8 @@ async def handle_runner_event(machine_id: int, ev: dict[str, Any]) -> dict:
                 """SELECT (SELECT array_agg(action ORDER BY ord) FROM plan.steps WHERE case_id=$1) IS NOT DISTINCT FROM
                           (SELECT array_agg(action ORDER BY ord) FROM plan.steps WHERE case_id=$2)""",
                 b["case_id"], (await conn.fetchval("SELECT case_id FROM run.case_runs WHERE id=$1", cr_id)))
-            regression = status in ("failed", "error") and bool(b) and b["status"] == "passed" and same_test
+            # e com o MESMO critério: se a ferramenta passou a reprovar algo novo, não é o app que regrediu
+            regression = status in ("failed", "error") and bool(b) and b["status"] == "passed" and same_test and bool(e["same_criteria"])
             await conn.execute("UPDATE run.case_runs SET status=$2, finished_at=now(), duration_ms=$3, error=$4, regression=$5 WHERE id=$1",
                                cr_id, status, ev.get("duration_ms"), ev.get("error"), regression)
             from testpilot.services.triage import record_case_result
