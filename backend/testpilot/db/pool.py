@@ -23,6 +23,25 @@ async def init_pool(dsn: str, min_size: int = 2, max_size: int = 20) -> asyncpg.
     return _pool
 
 
+async def init_pool_waiting(dsn: str, min_size: int = 2, max_size: int = 20, max_wait_s: int = 1800) -> asyncpg.Pool:
+    """Na subida do Windows o Postgres pode ainda estar iniciando (ou se recuperando de um desligamento brusco, o que leva
+    minutos): espera o banco em vez de desistir na primeira tentativa."""
+    import asyncio
+    import logging
+    import time
+    log = logging.getLogger("testpilot.db")
+    t0, delay = time.monotonic(), 2.0
+    while True:
+        try:
+            return await init_pool(dsn, min_size, max_size)
+        except (asyncpg.CannotConnectNowError, ConnectionError, OSError, asyncio.TimeoutError) as e:
+            if time.monotonic() - t0 > max_wait_s:
+                raise
+            log.warning("Banco ainda não está pronto (%s); nova tentativa em %.0f s", type(e).__name__, delay)
+            await asyncio.sleep(delay)
+            delay = min(delay * 1.5, 30.0)
+
+
 async def close_pool() -> None:
     global _pool
     if _pool:

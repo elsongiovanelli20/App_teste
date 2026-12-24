@@ -21,7 +21,7 @@ from testpilot import services  # noqa: F401  (registra as capacidades)
 from testpilot.config import get_settings
 from testpilot.core.capability import REGISTRY, Ctx, invoke
 from testpilot.core.errors import AppError, Forbidden, Unauthorized
-from testpilot.db.pool import close_pool, connection, init_pool
+from testpilot.db.pool import close_pool, connection, init_pool, init_pool_waiting
 from testpilot.licensing.manager import license_manager
 from testpilot.security.auth import Principal
 from testpilot.security.ratelimit import hook_limiter, login_limiter, mfa_limiter, setup_limiter
@@ -164,7 +164,7 @@ def create_app(*, start_background: bool = True) -> FastAPI:
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
-        await init_pool(s.database_url, s.db_pool_min, s.db_pool_max)
+        await init_pool_waiting(s.database_url, s.db_pool_min, s.db_pool_max)
         license_manager.configure(s.license_public_key)
         await license_manager.refresh()
         try:   # proxy/CAs definidos na tela Configurações > Rede (sobrepõem o arquivo de configuração)

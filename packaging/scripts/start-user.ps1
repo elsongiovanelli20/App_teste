@@ -22,7 +22,9 @@ if (-not (Test-Port ([int]$cfg.TP_PG_PORT))) {
     for ($i = 0; $i -lt 60 -and -not (Test-Port ([int]$cfg.TP_PG_PORT)); $i++) { Start-Sleep 1 }
 }
 $port = [int]$cfg.TP_PORT
-if (-not (Test-Port $port)) {
+# servidor já iniciado e ainda esperando o banco (recuperação após desligamento brusco) não abriu a porta: não sobe outro
+$srv = Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match "testpilot serve" -and $_.ExecutablePath -like "$Install\*" }
+if (-not (Test-Port $port) -and -not $srv) {
     Start-Process -FilePath "$env:ComSpec" -ArgumentList "/c `"`"$vpy`" -m testpilot serve >> `"$Data\logs\server.log`" 2>&1`"" -WorkingDirectory "$Install\app\backend" -WindowStyle Hidden
     for ($i = 0; $i -lt 60 -and -not (Test-Port $port); $i++) { Start-Sleep 1 }
 }
