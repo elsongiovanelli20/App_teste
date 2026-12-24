@@ -261,6 +261,10 @@ class TP:
         except StepFailed as e:
             status, msg = "failed", str(e)[:1500]
             if not (check and self.soft_checks):
+                if self.soft_failures:
+                    # a causa costuma ser o defeito registrado antes; a interrupção aparece depois dele
+                    raise StepFailed("Defeito(s) registrado(s) antes: " + " · ".join(self.soft_failures[:3])
+                                     + f" — depois o fluxo parou no passo {n}: {msg[:400]}") from e
                 raise
             # plano pediu "verificações: continuar": a verificação reprovada fica registrada e o fluxo segue
             # (ações continuam interrompendo); o caso é reprovado no fim por tp.finish()
@@ -947,6 +951,9 @@ class TP:
         except Exception:  # noqa: BLE001
             return None
         if st.get("disabled"):
+            if self._pageerrors:
+                return (f'"{label}" está desabilitado: o app não liberou a ação. Causa provável: exceção JavaScript na página '
+                        f'antes deste passo ({self._pageerrors[-1][:200]}) — o código que libera o botão pode não ter rodado')
             return f'"{label}" está desabilitado: o app não liberou a ação (algum campo obrigatório não foi aceito ou a tela não terminou de carregar)'
         if st.get("pe") == "none":
             return f'"{label}" não aceita clique (pointer-events: none): o app não liberou a ação'
