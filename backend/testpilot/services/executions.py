@@ -79,6 +79,7 @@ async def start_execution(ctx: Ctx, *, plan_id: int, version_id: int | None = No
         v = await load_version(conn, vid)
         if v["status"] not in ("approved", "superseded") and not (allow_review and v["status"] == "in_review"):
             raise AppError("not_approved", "Só versões aprovadas podem ser executadas")
+        explicit_mode = mode                      # escolhido por quem iniciou (o padrão do plano não conta como escolha)
         mode = mode or p["default_mode"]
         cases = [c for s in v["suites"] for c in s["cases"] if not case_codes or c["code"] in case_codes]
         if not cases:
@@ -89,7 +90,7 @@ async def start_execution(ctx: Ctx, *, plan_id: int, version_id: int | None = No
         if needs_agent and mode != "script":
             license_manager.ensure_module("agents")
         # motor FreeFall: só máquinas com ele instalado pegam os casos de agente
-        agent_engine = ((await conn.fetchval("SELECT value FROM core.settings WHERE key='agents'")) or {}).get("engine", "builtin")
+        agent_engine = ((await conn.fetchval("SELECT value FROM core.settings WHERE key='agents'")) or {}).get("engine", "auto")
         art = await conn.fetchrow("SELECT id FROM code.artifacts WHERE version_id=$1 AND status='ready' ORDER BY revision DESC LIMIT 1", vid)
         env = await conn.fetchrow("SELECT * FROM core.environments WHERE project_id=$1 AND ($2::text IS NULL OR name=$2) ORDER BY id LIMIT 1",
                                   p["project_id"], environment)
@@ -166,6 +167,9 @@ async def start_execution(ctx: Ctx, *, plan_id: int, version_id: int | None = No
                                          "app_kind": "desktop" if app_type in ("desktop", "sap_gui") else "web",
                                          "executable": env["executable"] if env else None,
                                          "input_mode": input_mode,
+                                         # só "script" ESCOLHIDO impede a troca automática de motor (tprunner.router)
+                                         "exec_mode": explicit_mode or "auto",
+                                         "env_kind": str(env["kind"]) if env else None,
                                          "browser_mode": bmode,
                                          "security_active": bool(env and env["security_active"] and not str(env["kind"]).startswith("prod")),
                                          # relógio e Math.random controlados (apps que usam data atual/aleatoriedade): repetível

@@ -298,3 +298,35 @@ Recomendação:
 | Crawlee (Python) | Apache-2.0 | fila, repetição, concorrência, sessões sobre Playwright | Útil só se o mapeamento passar de centenas de telas; hoje o crawler é sequencial e suficiente |
 | Katana (ProjectDiscovery) | MIT | descoberta de endpoints/JS para segurança | Sim, como opção futura para os testes de segurança (superfície de API), não para o mapeamento de UI |
 | Crawljax | Apache-2.0 (Java) | grafo de estados de apps AJAX acionando eventos | **A ideia é a que falta**: aplicada ao crawler do Provixa (exploração de estados acima), sem trazer Java |
+
+## 16. O app escolhe o motor sozinho, caso a caso (`agents.engine = "auto"`, novo padrão)
+As regras estão em `runner/tprunner/router.py`. Cada escolha fica registrada no caso: há um log
+"Motor escolhido/trocado… Motivo…" e `quality.engine_route`.
+
+1. **Passos do plano → script.** É o mais rápido, barato e repetível.
+2. **Passo em texto livre → agente embutido**, que lê a página como texto e é barato.
+   Se o caso pede algo **visual ou de gesto** (arrastar, desenhar, assinatura, canvas, gráfico, mapa, deslizar…),
+   vai direto para o **FreeFall**.
+3. **Quando a automação não consegue agir** (elemento não encontrado, passo sem tradução, IA não soube), o motor sobe:
+   script → FreeFall e embutido → FreeFall.
+   - O caso é refeito desde o início, com os passos numerados a partir de 1001, 2001…, para a 1ª tentativa continuar visível.
+   - O veredito continua sendo o oráculo do plano.
+   - O caso fica marcado "automação a revisar".
+4. **Nunca troca de motor por falha do produto** (esperado não apareceu, erro de JavaScript, 5xx), de ambiente ou de massa:
+   outro motor só esconderia o defeito.
+5. **O FreeFall não entra** sem estar instalado na máquina, sem provedor liberado ou em ambiente de produção com provedor em
+   nuvem (ele envia imagens da tela).
+   - Uma execução iniciada como **"Só script Python"** nunca troca de motor.
+   - O modo padrão da tela de execução passou a se chamar **"Automático (recomendado)"**.
+
+Instalações que estavam com o motor padrão (embutido) passaram a "auto" (migração 0019). Quem escolheu outro motor de
+propósito mantém a escolha.
+
+Validação pelo app, com a fila real:
+
+| Plano | Caminho escolhido pelo app | Resultado |
+|---|---|---|
+| S01 (passos simples) | script | aprovado, sem IA |
+| S21 (botão em canvas) | script, que resolveu com o OCR do kit | aprovado, sem IA |
+| S22 (arrastar) | script parou no passo "arrastar" → **FreeFall** (motivo: ação visual) | aprovado, passos 1001+ |
+| S20 (defeito intencional) | script; **não trocou** ("falha de produto: mantém o resultado") | defeito reprovado nas 10 linhas |

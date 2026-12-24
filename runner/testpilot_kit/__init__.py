@@ -198,6 +198,7 @@ class TP:
         self.data: dict[str, Any] = {}      # linha da planilha de massa ({{coluna}})
         self.row: int | None = None
         self.step_offset = 0
+        self.attempt_offset = int(os.environ.get("TP_STEP_OFFSET", "0") or 0)   # tentativa seguinte (outro motor): passos 1001+
         self.soft_js = False                # "- javascript: registrar" no plano
         self.soft_checks = False            # "- verificações: continuar" no plano
         self.soft_failures: list[str] = []
@@ -241,8 +242,9 @@ class TP:
 
     @contextmanager
     def step(self, n: int, name: str, check: bool = False):
+        n = n + self.step_offset + self.attempt_offset         # massa (linha N) e nova tentativa com outro motor
         if self.row:
-            n, name = n + self.step_offset, f"Linha {self.row:02d} · {name}"
+            name = f"Linha {self.row:02d} · {name}"
         self._locator_used = None
         self.rec.step_begin(n, name)
         t0 = time.perf_counter()

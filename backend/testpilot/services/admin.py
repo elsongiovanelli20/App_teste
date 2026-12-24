@@ -38,7 +38,7 @@ async def license_history(ctx: Ctx) -> list[dict]:
 
 # ---------------- configurações ----------------
 SETTING_KEYS = {"paths", "evidence", "execution", "ai_policy", "queue_priority", "agents", "defects", "notifications", "ai_guard"}
-AGENT_ENGINES = {"builtin", "picoclaw", "freefall"}
+AGENT_ENGINES = {"auto", "builtin", "picoclaw", "freefall"}
 FREEFALL_EXECUTORS = {"playwright", "os"}
 
 
@@ -47,7 +47,7 @@ def _validate_agents(value: dict) -> dict:
     out: dict = {}
     if "engine" in value:
         if value["engine"] not in AGENT_ENGINES:
-            raise AppError("bad_setting", "Motor do agente: builtin, picoclaw ou freefall")
+            raise AppError("bad_setting", "Motor do agente: auto, builtin, picoclaw ou freefall")
         out["engine"] = value["engine"]
     if "freefall" in value:
         ff = value["freefall"] or {}

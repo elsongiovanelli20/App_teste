@@ -456,13 +456,16 @@ def create_app(*, start_background: bool = True) -> FastAPI:
                 if agent_cfg is None:
                     async with connection() as conn:
                         agent_cfg = await conn.fetchval("SELECT value FROM core.settings WHERE key='agents'") or {}
-        extra = {"guardrails": agent_cfg, "engine": (agent_cfg or {}).get("engine", "builtin")} if agent_cfg is not None else {}
-        if extra.get("engine") == "freefall":
+        if jobs and agent_cfg is None and any(j["kind"] == "case_run" for j in jobs):
+            async with connection() as conn:    # script também: no modo automático ele pode passar para um agente
+                agent_cfg = await conn.fetchval("SELECT value FROM core.settings WHERE key='agents'") or {}
+        extra = {"guardrails": agent_cfg, "engine": (agent_cfg or {}).get("engine", "auto")} if agent_cfg is not None else {}
+        if extra.get("engine") in ("freefall", "auto"):
             from testpilot.services import freefall_cfg
             async with connection() as conn:
                 extra["freefall"] = await freefall_cfg.resolve(conn, agent_cfg)
         return jsonable({"jobs": [{"id": j["id"], "kind": j["kind"], "attempt": j["attempts"], **j["payload"],
-                                   **(extra if j["payload"].get("mode") == "agent" else {}),
+                                   **(extra if j["payload"].get("mode") == "agent" or extra.get("engine") == "auto" else {}),
                                    "evidence": evidence_cfg or {},
                                    "modules": license_manager.current.claims.modules} for j in jobs]})
 
@@ -600,9 +603,9 @@ def create_app(*, start_background: bool = True) -> FastAPI:
         from testpilot.services.audit import record
         async with connection() as conn:
             ok = await conn.fetchval("SELECT 1 FROM run.jobs WHERE id=$1 AND leased_by=$2 AND status='leased' "
-                                     "AND payload->>'mode'='agent'", body.get("job_id"), m["code"])
+                                     "AND (payload->>'mode'='agent' OR kind='case_run')", body.get("job_id"), m["code"])
             agents = await conn.fetchval("SELECT value FROM core.settings WHERE key='agents'") or {}
-            if not ok or agents.get("engine") != "freefall":
+            if not ok or agents.get("engine") not in ("freefall", "auto"):
                 raise Forbidden("secret_denied", "Nenhum caso do FreeFall desta máquina em execução")
             cfg = await freefall_cfg.resolve(conn, agents)
             if cfg.get("error"):

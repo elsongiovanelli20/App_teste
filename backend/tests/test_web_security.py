@@ -285,7 +285,7 @@ async def test_agents_setting_seeded(db):
     from testpilot.db.pool import connection
     async with connection() as conn:
         v = await conn.fetchval("SELECT value FROM core.settings WHERE key='agents'")
-    assert v["engine"] == "builtin" and v["max_minutes"] == 45
+    assert v["engine"] == "auto" and v["max_minutes"] == 45     # 0019: o app decide o motor por caso
 
 
 def test_markdown_to_docx_renders_tables_and_lists():

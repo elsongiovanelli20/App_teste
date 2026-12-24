@@ -46,16 +46,18 @@ function AgentEngineCard({ value, onSave }: { value: any; onSave: (k: string, v:
   useEffect(() => setV(value ?? {}), [value]);
   if (!has("agents")) return null;
   const words = Array.isArray(v.approval_for) ? v.approval_for.join(", ") : v.approval_for ?? "";
-  const opt = (k: string, t: string, d: string) => <label key={k} className={`kind ${v.engine === k || (!v.engine && k === "builtin") ? "on" : ""}`} style={{ flexDirection: "row", gap: 10 }}>
-    <input type="radio" name="engine" checked={(v.engine ?? "builtin") === k} onChange={() => setV({ ...v, engine: k })} /><span><b>{t}</b><br /><span>{d}</span></span></label>;
+  const opt = (k: string, t: string, d: string) => <label key={k} className={`kind ${v.engine === k || (!v.engine && k === "auto") ? "on" : ""}`} style={{ flexDirection: "row", gap: 10 }}>
+    <input type="radio" name="engine" checked={(v.engine ?? "auto") === k} onChange={() => setV({ ...v, engine: k })} /><span><b>{t}</b><br /><span>{d}</span></span></label>;
   return <Card title="Agentes de execução" actions={<span className="sub" style={{ margin: 0 }}>Quem dirige os casos em modo agente</span>}>
     <div className="stack">
       <div className="kinds" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))" }}>
-        {opt("builtin", "Embutido (recomendado)", "Interpreta os passos em português e pede à IA do servidor só o que não entender. Usa a rota “Agentes de execução” acima, com mascaramento e orçamento.")}
+        {opt("auto", "Automático (recomendado)", "O app decide por caso: script quando há passos do plano; agente embutido para passos em texto livre; FreeFall quando o caso pede algo visual (arrastar, canvas, assinatura) ou quando a automação não consegue agir na tela. Nunca troca de motor por falha do produto, e o motivo de cada escolha fica no caso.")}
+        {opt("builtin", "Embutido", "Interpreta os passos em português e pede à IA do servidor só o que não entender. Usa a rota “Agentes de execução” acima, com mascaramento e orçamento.")}
         {opt("freefall", "FreeFall (opcional)", "Agente de tela: vê a imagem da página e age por mouse e teclado, como uma pessoa. Bom para telas que não se descrevem bem por texto (canvas, componentes sem rótulo). Precisa do FreeFall instalado na máquina de execução.")}
         {opt("picoclaw", "PicoClaw (opcional)", "Agente externo, para casos abertos e com muitos passos. Precisa do picoclaw instalado na máquina de execução e com provedor de IA próprio. Mesmos limites e aprovações.")}
       </div>
-      {v.engine === "freefall" && <div className="stack">
+      {(v.engine === "freefall" || (v.engine ?? "auto") === "auto") && <div className="stack">
+        {(v.engine ?? "auto") === "auto" && <div className="sub" style={{ margin: 0 }}>FreeFall usado pelo modo automático quando instalado na máquina de execução (nunca em ambiente de produção com provedor em nuvem):</div>}
         <div className="msg warn">O FreeFall envia a IMAGEM da tela do navegador do teste ao modelo escolhido (o mascaramento de texto do Provixa não
           se aplica a imagens). Use em ambientes com dados fictícios ou aponte para um modelo local (Ollama). Senhas nunca vão: o modelo vê só {"{{senha}}"}.</div>
         <div className="grid g3">

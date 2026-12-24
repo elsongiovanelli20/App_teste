@@ -97,7 +97,14 @@ def safe_env() -> dict:
 
 def run_agent_job(runner, job: dict) -> None:
     # a máquina pode forçar o motor (TP_AGENT_ENGINE); senão vale a configuração do servidor enviada no job
-    engine = os.environ.get("TP_AGENT_ENGINE") or job.get("engine") or "builtin"
+    engine = os.environ.get("TP_AGENT_ENGINE") or job.get("forced_engine") or job.get("engine") or "builtin"
+    os.environ["TP_STEP_OFFSET"] = str(int(job.get("step_offset") or 0))
+    if engine == "auto":
+        # decisão automática (tprunner.router): o motivo fica registrado no caso
+        from tprunner.router import initial_agent_engine
+        engine, why = initial_agent_engine(runner, job)
+        runner.events([{"type": "log", "case_run_id": job["case_run_id"], "level": 20,
+                        "message": f"Motor escolhido automaticamente: {engine} — {why}"}])
     if engine == "picoclaw":
         from tprunner.engines.picoclaw import run_picoclaw
         return run_picoclaw(runner, job)
@@ -214,6 +221,9 @@ def _run_builtin(runner, job: dict) -> None:
         tp.close()
         if session_id:
             runner.events([{"type": "agent_session_finished", "session_id": session_id, "status": "finished" if status == "passed" else "failed"}])
+        from tprunner.router import escalate
+        if status != "passed" and escalate(runner, job, "builtin", status, error or ""):
+            return                                   # o motor seguinte assumiu o caso (e fecha o resultado)
         runner.events([{"type": "case_finished", "case_run_id": cr, "status": status, "duration_ms": int((time.time() - t0) * 1000),
                         "error": {"message": error} if error else None}])
 

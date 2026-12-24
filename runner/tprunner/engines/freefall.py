@@ -506,9 +506,33 @@ class _Stop(Exception):
     pass
 
 
+_VERIFY = re.compile(r'^\s*verificar\s+(texto|vis[íi]vel|oculto|ausente)\s+"([^"]+)"\s*$', re.I)
+
+
+def split_oracle(steps: list[str]) -> tuple[list[str], list[str]]:
+    """Verificações do plano depois da última ação = oráculo do Provixa (conferido por ele, não pelo agente)."""
+    i = len(steps)
+    while i > 0 and _VERIFY.match(steps[i - 1]):
+        i -= 1
+    return steps[:i], steps[i:]
+
+
+def check_oracle(tp, step: str) -> None:
+    m = _VERIFY.match(step)
+    kind, text = m.group(1).lower(), m.group(2)
+    if kind == "texto":
+        tp.expect_text(text)
+    elif kind.startswith("vis"):
+        tp.expect_visible(text)
+    elif kind == "oculto":
+        tp.expect_visible(text, visible=False)
+    else:
+        tp.expect_absent(text)
+
+
 def build_task(job: dict) -> tuple[str | None, str]:
     """(caminho a abrir antes, texto da tarefa). Um primeiro passo "abrir /x" roda direto; o resto vai para o agente."""
-    steps = list(job.get("steps") or [])
+    steps, oracle = split_oracle(list(job.get("steps") or []))
     start = None
     if steps:
         m = re.match(r'\s*(?:abrir|acessar|open)\s+"?([^"\s]+)"?\s*$', steps[0], re.I)
@@ -519,11 +543,14 @@ def build_task(job: dict) -> tuple[str | None, str]:
     if job.get("title"):
         parts.append(f"Objetivo do teste: {job['title']}.")
     if steps:
-        parts.append("Faça, na ordem:\n" + "\n".join(f"{i}. {s}" for i, s in enumerate(steps, 1)))
+        parts.append(f"Faça TODOS os {len(steps)} passos, na ordem:\n" + "\n".join(f"{i}. {s}" for i, s in enumerate(steps, 1)) +
+                     f"\nSó diga done depois de concluir o passo {len(steps)}: {steps[-1]}")
     elif job.get("instructions"):
         parts.append(job["instructions"])
     if job.get("expected"):
         parts.append(f"Resultado esperado: {job['expected']}")
+    if oracle:
+        parts.append("No fim, a tela deve permitir: " + "; ".join(oracle))
     parts.append("Aja só nesta página do navegador. Para usuário e senha digite exatamente {{usuario}} e {{senha}} "
                  "(o sistema substitui). Quando terminar, diga done com um resumo.")
     return start, "\n".join(parts)
@@ -608,7 +635,8 @@ def run_freefall(runner, job: dict) -> None:
     if executor == "os":
         os.environ["TP_INPUT_MODE"] = "os"
     guard = Guardrails(job.get("guardrails"))
-    runner.events([{"type": "case_started", "case_run_id": cr, "attempt": job.get("attempt", 1)}])
+    if not job.get("resume_from_script"):
+        runner.events([{"type": "case_started", "case_run_id": cr, "attempt": job.get("attempt", 1)}])
     spec = str(ff.get("provider") or "")
     sess = runner.events([{"type": "agent_session_started", "case_run_id": cr, "engine": "freefall",
                            "provider": spec.split(":", 1)[0] or None, "model": spec.split(":", 1)[-1] if ":" in spec else None,
@@ -651,11 +679,18 @@ def run_freefall(runner, job: dict) -> None:
                           abort=lambda: cr in runner.abort, first_step=2, upload_files=_massa_files())
         if result["outcome"] not in ("completed",):
             status, error = "failed", f"FreeFall não concluiu a tarefa ({result['outcome']})"
-        # o veredito é do Provixa, não do agente: confere o esperado na página
+        # o veredito é do Provixa, não do agente: confere as verificações do plano e o resultado esperado na página
+        n = 2 + result.get("commands", 0)
+        oracle = split_oracle(list(job.get("steps") or []))[1]
         m = re.search(r'"([^"]+)"', job.get("expected") or "")
-        if status == "passed" and m:
-            with tp.step(2 + result.get("commands", 0), f'verificar resultado esperado "{m.group(1)}"'):
-                tp.expect_text(m.group(1))
+        if status == "passed":
+            for st in oracle:
+                with tp.step(n, st, check=True):
+                    check_oracle(tp, st)
+                n += 1
+            if m and not any(m.group(1) in st for st in oracle):
+                with tp.step(n, f'verificar resultado esperado "{m.group(1)}"'):
+                    tp.expect_text(m.group(1))
     except (StepFailed, AssertionError) as e:
         status, error = "failed", str(e)
     except FreeFallError as e:

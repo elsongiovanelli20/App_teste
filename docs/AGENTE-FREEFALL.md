@@ -14,6 +14,11 @@ em `127.0.0.1`, numa porta aleatória. Ele recebe um token de dono aleatório, e
 | Bom para | passos escritos, formulários comuns | canvas, gráficos, componentes sem rótulo, arrastar, telas “desenhadas” |
 | Custo de IA | baixo (texto) | maior (imagens; ver métrica abaixo) |
 
+## Quando o app usa o FreeFall
+No modo automático (o padrão), o app decide por caso. Ele começa pelo script; texto livre vai para o agente embutido; o
+FreeFall entra quando o caso é visual ou de gesto, ou quando a automação não conseguiu agir na tela. Nunca troca de motor
+por defeito do produto. Detalhes em `NOVIDADES-1.4.md`, seção 16.
+
 ## O que o FreeFall vê e o que não vê
 - Ele recebe **somente a imagem do navegador do teste** (o screenshot do Playwright) e a tabela de elementos daquela página
   (papel, rótulo, placeholder e posição). Não recebe a sua área de trabalho.

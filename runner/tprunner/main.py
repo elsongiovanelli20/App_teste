@@ -362,7 +362,7 @@ class Runner:
         hdone = threading.Event()
         threading.Thread(target=self.watch_human, args=(cr, events_file, hdone), daemon=True).start()
         env = dict(os.environ, **self.job_env(job), TP_BASE_URL=job.get("base_url") or "", TP_EVIDENCE_DIR=str(run_dir / "evidencias"),
-                   TP_EVENTS_FILE=str(events_file), TP_CASE_RUN_ID=str(cr), TP_OBJECTS=str(ws / "objects.json"),
+                   TP_EVENTS_FILE=str(events_file), TP_CASE_RUN_ID=str(cr), TP_OBJECTS=str(ws / "objects.json"), TP_STEP_OFFSET="0",
                    TP_MODULES=",".join(job.get("modules", [])), TP_HEADLESS=str(self.cfg.get("headless", "1")),
                    TP_APP_KIND=job.get("app_kind") or "web", TP_EXECUTABLE=job.get("executable") or "",
                    PYTHONPATH=os.pathsep.join([str(Path(__file__).resolve().parent.parent), os.environ.get("PYTHONPATH", "")]))
@@ -440,6 +440,11 @@ class Runner:
         if result is None:
             result = {"status": "error", "message": out[-1500:] or f"pytest terminou com código {proc.returncode}"}
         status = {"passed": "passed", "failed": "failed", "skipped": "skipped", "aborted": "aborted"}.get(result["status"], "error")
+        if status in ("failed", "error", "skipped") and job.get("engine") == "auto" and "agents" in job.get("modules", []):
+            # decisão automática: falha de AUTOMAÇÃO (não do produto) passa para o motor seguinte (tprunner.router)
+            from tprunner.router import escalate
+            if escalate(self, job, "script", status, result.get("message") or ""):
+                return
         if status == "skipped" and "requer agente" in (result.get("message") or "") and "agents" in job.get("modules", []):
             from tprunner.agent import run_agent_job
             job = {**job, "mode": "agent", "resume_from_script": True}

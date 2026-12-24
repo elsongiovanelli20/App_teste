@@ -165,9 +165,9 @@ function RunModal({ planId, cases, onClose }: { planId: number; cases: any[]; on
   const [tu, setTu] = useState(""); const [tp, setTp] = useState("");
   const tempOk = !other || (tu.trim() && tp);
   return <Modal title="Executar plano" onClose={onClose}>
-    <div role="radiogroup" className="stack">{[["script", "Script Python", "Determinístico e rápido. Passos em linguagem natural ficam pendentes."],
+    <div role="radiogroup" className="stack">{[["script", "Só script Python", "Determinístico e rápido, sem trocar de motor. Passos em linguagem natural ficam pendentes."],
       ["agent", "Agente de IA", "Decide os passos na hora. Para processos dinâmicos e vários apps."],
-      ["hybrid", "Híbrido", "Script onde há passos estruturados; o agente cobre o resto."]].map(([k, t, d]) =>
+      ["hybrid", "Automático (recomendado)", "O app decide por caso: script onde há passos do plano; agente para texto livre; agente de tela (FreeFall) para ações visuais ou quando a automação não consegue agir. O motivo fica no caso."]].map(([k, t, d]) =>
         <label key={k} className="card" style={{ padding: 12, display: "flex", gap: 10, cursor: "pointer", borderColor: mode === k ? "var(--accent)" : undefined }}>
           <input type="radio" name="mode" checked={mode === k} onChange={() => setMode(k)} /><span><b>{t}</b><br /><span className="sub">{d}</span></span></label>)}</div>
     <label className="f">Como preencher os formulários<select value={input} onChange={e => setInput(e.target.value)}>
