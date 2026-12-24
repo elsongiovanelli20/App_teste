@@ -36,9 +36,15 @@ async def start_execution(ctx: Ctx, *, plan_id: int, version_id: int | None = No
                           case_codes: list[str] | None = None, trigger: str = "manual", trigger_ref: dict | None = None,
                           environment: str | None = None, priority: int | None = None, schedule_id: int | None = None,
                           build_label: str | None = None, allow_review: bool = False, input_mode: str = "fast",
-                          pair_of: int | None = None, temp_user: str | None = None, temp_password: str | None = None) -> dict:
+                          pair_of: int | None = None, temp_user: str | None = None, temp_password: str | None = None,
+                          browser_mode: str | None = None) -> dict:
     from testpilot.services.codegen import build_artifact
     from testpilot.core import ephemeral
+    if browser_mode == "":
+        browser_mode = None      # automático: anônimo/InPrivate quando o caso ou o projeto exige, senão isolado
+    if browser_mode not in (None, "isolated", "private", "profile", "attach"):
+        raise AppError("bad_browser_mode", "Navegador: isolated, private (janela anônima/InPrivate), profile (meu navegador) "
+                                           "ou attach (meu navegador já aberto)")
     temp = None
     if temp_user or temp_password:
         if not (temp_user or "").strip() or not temp_password:
@@ -49,7 +55,7 @@ async def start_execution(ctx: Ctx, *, plan_id: int, version_id: int | None = No
         # duas execuções iguais, uma por modo de entrada; a segunda aponta para a primeira (e vice-versa)
         kw = dict(plan_id=plan_id, version_id=version_id, mode=mode, case_codes=case_codes, trigger=trigger, trigger_ref=trigger_ref,
                   environment=environment, priority=priority, schedule_id=schedule_id, build_label=build_label, allow_review=allow_review,
-                  temp_user=temp_user, temp_password=temp_password)
+                  temp_user=temp_user, temp_password=temp_password, browser_mode=browser_mode)
         a = await start_execution(ctx, **kw, input_mode="fast")
         b = await start_execution(ctx, **kw, input_mode="human", pair_of=a["execution_id"])
         async with connection() as conn:
@@ -110,7 +116,12 @@ async def start_execution(ctx: Ctx, *, plan_id: int, version_id: int | None = No
         locks = [f"env:{env['id']}:write"] if env and env["write_lock"] else []
         bypass_secret = await conn.fetchval("SELECT id FROM sec.secrets WHERE ref=$1", (env["bypass"] or {}).get("secret_ref")) \
             if env and (env["bypass"] or {}).get("secret_ref") else None
+        prof = await conn.fetchval("SELECT profile FROM core.projects WHERE id=$1", p["project_id"]) or {}
+        proj_private = bool((prof.get("browser") or {}).get("private")) and app_type not in ("desktop", "sap_gui", "api")
         for c in cases:
+            bmode = browser_mode or (c.get("test_data") or {}).get("navegador") or ("private" if proj_private else None)
+            if bmode == "isolated":
+                bmode = None
             effective = c["exec_mode"] if mode == "hybrid" else ("agent" if mode == "agent" else
                                                                 ("script" if c["steps"] else "agent"))
             if effective != "script" and mode == "script":
@@ -120,7 +131,8 @@ async def start_execution(ctx: Ctx, *, plan_id: int, version_id: int | None = No
                 eid, p["project_id"], c["id"], c["code"], len(c["steps"]))
             await queue.enqueue(conn, kind="agent_session" if effective == "agent" else "case_run", target="runner",
                                 project_id=p["project_id"], execution_id=eid, priority=priority,
-                                requires=_requires(c, effective, app_type), locks=locks, max_attempts=2,
+                                requires=_requires(c, effective, app_type) + (["user_browser"] if bmode in ("profile", "attach") else []),
+                                locks=locks, max_attempts=2,
                                 payload={"case_run_id": cr, "case_code": c["code"], "artifact_id": art_id,
                                          "test_file": f"tests/test_{_slug(c['code'])}.py", "mode": effective,
                                          "title": c["title"], "expected": c.get("expected"),
@@ -133,13 +145,16 @@ async def start_execution(ctx: Ctx, *, plan_id: int, version_id: int | None = No
                                          "app_kind": "desktop" if app_type in ("desktop", "sap_gui") else "web",
                                          "executable": env["executable"] if env else None,
                                          "input_mode": input_mode,
+                                         "browser_mode": bmode,
                                          "security_active": bool(env and env["security_active"] and not str(env["kind"]).startswith("prod")),
                                          "bypass_secret_id": bypass_secret})
     if temp:
         ephemeral.put(eid, temp)          # só em memória do servidor: nunca vai ao cofre, banco, log ou disco
     await record(ctx, action="executions.started", target_kind="execution", target_id=code, project_id=p["project_id"],
                  details={"trigger": trigger, "cases": len(cases), "mode": mode,
-                          **({"credencial": "temporária (usuário " + temp["usuario"][:2] + "***)"} if temp else {})})
+                          **({"credencial": "temporária (usuário " + temp["usuario"][:2] + "***)"} if temp else {}),
+                          **({"navegador": browser_mode} if browser_mode else {}),
+                          **({"janela_anonima": "pelo projeto"} if proj_private and not browser_mode else {})})
     return {"execution_id": eid, "code": code, "cases": len(cases), "root_path": str(root)}
 
 
@@ -159,13 +174,16 @@ async def _new_artifact(version_id: int, user_id: int | None) -> int:
 async def executions_start(ctx: Ctx, plan_id: int, version_id: int | None = None, mode: str | None = None,
                            case_codes: list[str] | None = None, environment: str | None = None,
                            build_label: str | None = None, input_mode: str = "fast",
-                           temp_user: str | None = None, temp_password: str | None = None) -> dict:
+                           temp_user: str | None = None, temp_password: str | None = None,
+                           browser_mode: str | None = None) -> dict:
     """Executa um plano aprovado (todos os casos ou só os códigos informados) no modo script, agente ou híbrido.
     input_mode: fast (preenchimento direto), human (mouse e teclado como uma pessoa) ou both (as duas, pareadas).
-    temp_user/temp_password: usuário diferente do habitual só nesta execução; fica só na memória do servidor, não vai ao cofre."""
+    temp_user/temp_password: usuário diferente do habitual só nesta execução; fica só na memória do servidor, não vai ao cofre.
+    browser_mode: isolated (padrão, navegador limpo), profile (Chrome/Edge do usuário com o perfil de testes, sem marcas de
+    automação — para sistemas que bloqueiam o Playwright) ou attach (conecta ao navegador de testes do usuário já aberto)."""
     return await start_execution(ctx, plan_id=plan_id, version_id=version_id, mode=mode, case_codes=case_codes,
                                  trigger="mcp" if ctx.via == "mcp" else "manual", environment=environment, build_label=build_label,
-                                 input_mode=input_mode, temp_user=temp_user, temp_password=temp_password)
+                                 input_mode=input_mode, temp_user=temp_user, temp_password=temp_password, browser_mode=browser_mode)
 
 
 @capability("executions.list", permission="executions.read")

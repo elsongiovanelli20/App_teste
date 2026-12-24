@@ -263,7 +263,13 @@ def tag_areas(sc: dict, structured: dict) -> dict:
             if tr.get("area") and any(_norm(tr["area"]) == _norm(a["name"]) for a in areas):
                 continue
             text = _norm(" ".join([s.get("name", ""), c.get("title", ""), c.get("expected") or ""]))
-            hit = suite_hit or max(areas, key=lambda a: sum(1 for k in [a["name"], *a["keywords"]] if _norm(k) and _norm(k) in text))
-            if suite_hit or any(_norm(k) in text for k in [hit["name"], *hit["keywords"]] if _norm(k)):
+            words = set(re.findall(r"\w+", text))
+
+            def score(a):   # nome inteiro, palavra-chave ou palavras do nome ("BPM/Análise" casa com "Atendimento e análise (BPM)")
+                whole = sum(2 for k in [a["name"], *a["keywords"]] if _norm(k) and _norm(k) in text)
+                toks = {t for t in re.findall(r"\w+", _norm(a["name"])) if len(t) >= 3}
+                return whole + sum(1 for t in toks if t in words)
+            hit = suite_hit or max(areas, key=score)
+            if suite_hit or score(hit) > 0:
                 tr["area"] = hit["name"]
     return structured

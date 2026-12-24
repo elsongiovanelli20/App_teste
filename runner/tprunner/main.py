@@ -64,8 +64,13 @@ def detect_capabilities(cfg: dict) -> list[str]:
         caps.append("ocr")
     except ImportError:
         pass
-    if cfg.get("browser_mode") in ("profile", "attach"):
-        caps.append("user_browser")
+    try:   # Chrome/Edge instalado: permite rodar no navegador do próprio usuário (sistemas que bloqueiam o Playwright)
+        from testpilot_kit import find_user_browser
+        if cfg.get("browser_mode") in ("profile", "attach") or cfg.get("browser_executable") or find_user_browser():
+            caps.append("user_browser")
+    except Exception:  # noqa: BLE001
+        if cfg.get("browser_mode") in ("profile", "attach"):
+            caps.append("user_browser")
     caps.append("agent")  # o agente embutido sempre existe (usa a IA do servidor ou o planejador determinístico)
     if shutil.which("picoclaw"):
         caps.append("picoclaw")
@@ -104,6 +109,7 @@ class Runner:
         self.http = httpx.Client(base_url=cfg["server"].rstrip("/"), headers={"X-Runner-Token": cfg["token"]}, timeout=60)
         self.slots = 1 if cfg.get("browser_mode") in ("profile", "attach") else int(cfg["slots"])
         self.active: dict[int, threading.Thread] = {}
+        self.user_browser_lock = threading.Lock()   # um caso por vez no navegador do usuário (um perfil, uma janela)
         self.abort: set[int] = set()
         self.approvals: dict[int, str] = {}
         self.caps = detect_capabilities(cfg)
@@ -255,6 +261,14 @@ class Runner:
                 except Exception as e:  # noqa: BLE001
                     print("pedido humano falhou:", e)
 
+    def browser_mode(self, job: dict) -> str | None:
+        """Navegador do caso: o escolhido na execução vale mais que o padrão desta máquina."""
+        return job.get("browser_mode") or self.cfg.get("browser_mode")
+
+    def _browser_slot(self, job: dict):
+        import contextlib
+        return self.user_browser_lock if self.browser_mode(job) in ("profile", "attach") else contextlib.nullcontext()
+
     def _run_job(self, job: dict) -> None:
         done = threading.Event()
         threading.Thread(target=self._extend_loop, args=(job["id"], done), daemon=True).start()
@@ -270,9 +284,11 @@ class Runner:
                 self.post("/api/runner/map_result", json={"map_run_id": job["map_run_id"], "pages": pages})
             elif job["kind"] == "agent_session" or job.get("mode") == "agent":
                 from tprunner.agent import run_agent_job
-                run_agent_job(self, job)
+                with self._browser_slot(job):
+                    run_agent_job(self, job)
             else:
-                self._run_script(job)
+                with self._browser_slot(job):
+                    self._run_script(job)
         except Exception as e:  # noqa: BLE001
             ok, err = False, f"{e}\n{traceback.format_exc()[-1200:]}"
             print(f"trabalho {job['id']} ({job['kind']}) falhou: {e}")
@@ -324,6 +340,8 @@ class Runner:
         for k, e in (("browser_mode", "TP_BROWSER_MODE"), ("profile_dir", "TP_BROWSER_PROFILE_DIR"), ("cdp_url", "TP_CDP_URL")):
             if self.cfg.get(k):
                 env[e] = str(self.cfg[k])
+        if self.browser_mode(job):
+            env["TP_BROWSER_MODE"] = self.browser_mode(job)
         if self.cfg.get("browser_executable"):
             env["TP_BROWSER_EXECUTABLE"] = self.cfg["browser_executable"]
         self.events([{"type": "case_started", "case_run_id": cr, "attempt": job.get("attempt", 1), "case_code": job["case_code"]}])

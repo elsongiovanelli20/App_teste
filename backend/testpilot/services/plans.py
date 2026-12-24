@@ -50,6 +50,13 @@ async def _insert_version(conn, plan_id: int, structured: dict, *, generated_by:
                           major: int, minor: int, parent_id: int | None, source_ids: list[int] | None = None,
                           change_summary: dict | None = None) -> int:
     structured = unique_case_codes(structured)
+    # passos sem valor recebem massa gerada pelo que o caso testa (válido no positivo, inválido no negativo)
+    from testpilot.services.testdata import fill_plan
+    pid_ = await conn.fetchval("SELECT project_id FROM plan.plans WHERE id=$1", plan_id)
+    contracts = [dict(r) for r in await conn.fetch("SELECT screen, field, required, ftype, rule FROM kb.field_contracts WHERE project_id=$1", pid_)]
+    massa = fill_plan(structured, contracts, seed=plan_id)
+    if massa["filled_steps"]:
+        change_summary = {**(change_summary or {}), "massa_gerada": {"passos": massa["filled_steps"], "campos": [f["field"] for f in massa["fields"]]}}
     content_hash = hashlib.sha256(json.dumps(structured, sort_keys=True, default=str).encode()).digest()
     vid = await conn.fetchval(
         """INSERT INTO plan.versions (plan_id, major, minor, generated_by, source_ids, parent_id, change_summary,
@@ -221,6 +228,16 @@ async def plans_generate(ctx: Ctx, project_id: int, name: str, source_ids: list[
         # sem IA: os fluxos do escopo vêm primeiro (cada área vira suíte), depois o texto das fontes
         structured = heuristic.structure_plan((scope_flows + "\n" + text) if scope_flows else text, reqs)
     structured = unique_case_codes(tag_areas(sc, structured))
+    # web: o app só abre (ou deve ser testado) em janela anônima/InPrivate? decide pelas fontes; o ajuste manual vale mais
+    private = heuristic.detect_private_browsing("\n".join([scope_txt or "", scope_flows or "", text]))
+    async with connection() as conn:
+        prof = await conn.fetchval("SELECT profile FROM core.projects WHERE id=$1", project_id) or {}
+        if (prof.get("browser") or {}).get("source") != "manual":
+            newb = {"private": bool(private), "why": (private or {}).get("why"), "source": "fontes"}
+            if newb != prof.get("browser"):
+                await conn.execute("UPDATE core.projects SET profile = coalesce(profile, '{}'::jsonb) || jsonb_build_object('browser', $2::jsonb) "
+                                   "WHERE id=$1", project_id, newb)
+            prof["browser"] = newb
     if isinstance(structured.get("stats"), dict):
         structured["stats"]["cases"] = sum(len(s["cases"]) for s in structured["suites"])
     async with transaction() as conn:
@@ -241,9 +258,18 @@ async def plans_generate(ctx: Ctx, project_id: int, name: str, source_ids: list[
         await conn.execute("UPDATE plan.versions SET status='in_review' WHERE id=$1", vid)
         await conn.execute("UPDATE plan.plans SET status=CASE WHEN current_version_id IS NULL THEN 'in_review' ELSE status END WHERE id=$1", pid)
     stats = structured.get("stats") or {"cases": sum(len(s["cases"]) for s in structured["suites"]), "suites": len(structured["suites"])}
+    async with connection() as conn:
+        cs = await conn.fetchval("SELECT change_summary FROM plan.versions WHERE id=$1", vid) or {}
+    if cs.get("massa_gerada"):
+        stats["massa_gerada"] = cs["massa_gerada"]
     return {"plan_id": pid, "version_id": vid, "provider": provider, "stats": stats, "strategy": readiness["strategy"],
             "open_questions": readiness["open"],
-            "message": f"Estruturei {stats.get('suites')} suítes e {stats.get('cases')} casos. Revise e aprove o plano."}
+            "message": f"Estruturei {stats.get('suites')} suítes e {stats.get('cases')} casos."
+                       + (f" Gerei massa para {stats['massa_gerada']['passos']} passo(s) sem valor "
+                          f"({', '.join(stats['massa_gerada']['campos'][:6])})." if stats.get("massa_gerada") else "")
+                       + (" As fontes indicam que o app abre em janela anônima/InPrivate: os casos web vão rodar assim."
+                          if (prof.get("browser") or {}).get("private") else "")
+                       + " Revise e aprove o plano."}
 
 
 @capability("plans.save_version", permission="plans.write", mutates=True)
@@ -360,3 +386,51 @@ async def new_minor_from_adjustment(conn, case_id: int, *, add_step: str | None,
                                 minor=last["minor"] + 1, parent_id=vid, change_summary={"adjusted_case": code})
     new_case = await conn.fetchval("SELECT id FROM plan.cases WHERE version_id=$1 AND code=$2", nid, code)
     return nid, new_case
+
+
+@capability("testdata.dataset", permission="plans.read")
+async def testdata_dataset(ctx: Ctx, version_id: int) -> dict:
+    """Massa de dados da versão do plano, campo a campo: valores válidos, limites e inválidos (com o motivo), pela técnica de
+    partição de equivalência e valor-limite, a partir dos campos que os casos preenchem e dos contratos de campo conhecidos.
+    Mostra também, por caso, a massa que o Provixa.IA gerou quando o plano não trazia valores."""
+    import re as _re
+    from testpilot.services.testdata import FILL_RX, variations
+    async with connection() as conn:
+        v = await conn.fetchrow("SELECT v.id, p.project_id FROM plan.versions v JOIN plan.plans p ON p.id=v.plan_id WHERE v.id=$1", version_id)
+        if not v:
+            raise NotFound("version_not_found", "Versão não encontrada")
+        ctx.require_project(v["project_id"])
+        cases = await conn.fetch("SELECT id, code, title, test_data FROM plan.cases WHERE version_id=$1 ORDER BY ord", version_id)
+        steps = await conn.fetch("SELECT s.case_id, s.action FROM plan.steps s JOIN plan.cases c ON c.id=s.case_id WHERE c.version_id=$1", version_id)
+        contracts = {r["field"].lower(): dict(r) for r in await conn.fetch(
+            "SELECT field, required, ftype, rule FROM kb.field_contracts WHERE project_id=$1", v["project_id"])}
+    labels: list[str] = []
+    for st in steps:
+        m = FILL_RX.match((st["action"] or "").strip())
+        if m and m.group(2) not in labels and "{{" not in (m.group(3) or ""):
+            labels.append(m.group(2))
+    for k, c in contracts.items():
+        if c["required"] and c["field"] not in labels:
+            labels.append(c["field"])
+    fields = []
+    for i, lb in enumerate(labels):
+        ct = contracts.get(lb.lower().lstrip("#")) or contracts.get(lb.lower()) or {}
+        fields.append(variations(lb, ct.get("ftype"), bool(ct.get("required")), ct.get("rule"), seed=version_id + i))
+    generated = [{"case": c["code"], "title": c["title"], **(c["test_data"] or {}).get("massa", {})}
+                 for c in cases if (c["test_data"] or {}).get("massa")]
+    return {"version_id": version_id, "fields": [f for f in fields if f["type"] != "credencial"], "generated": generated}
+
+
+@capability("projects.set_browser", permission="plans.write", mutates=True)
+async def projects_set_browser(ctx: Ctx, project_id: int, private: bool | None) -> dict:
+    """Janela anônima/InPrivate para os casos web do projeto: true (sempre), false (nunca) ou null (o Provixa.IA decide
+    pelas fontes na próxima geração do plano)."""
+    from testpilot.services.audit import record
+    ctx.require_project(project_id)
+    val = {"private": None, "why": None, "source": "fontes"} if private is None else \
+        {"private": bool(private), "why": "definido manualmente no projeto", "source": "manual"}
+    async with connection() as conn:
+        await conn.execute("UPDATE core.projects SET profile = coalesce(profile, '{}'::jsonb) || jsonb_build_object('browser', $2::jsonb) "
+                           "WHERE id=$1", project_id, val)
+    await record(ctx, action="projects.browser_set", target_kind="project", target_id=str(project_id), project_id=project_id, details=val)
+    return val

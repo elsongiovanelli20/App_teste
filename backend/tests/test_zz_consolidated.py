@@ -74,3 +74,18 @@ async def test_temp_credential_is_never_persisted(db, monkeypatch):
     assert ephemeral.get(eid)["senha"] == "Temp#123"
     await executions.executions_abort(Ctx(principal=SYSTEM), execution_id=eid)
     assert ephemeral.get(eid) is None
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_security_failure_blocks_release(db):
+    from testpilot.db.pool import connection
+    from testpilot.services import effectiveness
+    async with connection() as conn:
+        ex = await conn.fetchval("SELECT id FROM run.executions WHERE status NOT IN ('queued','running') ORDER BY id DESC LIMIT 1")
+        cr = await conn.fetchval("SELECT id FROM run.case_runs WHERE execution_id=$1 ORDER BY id LIMIT 1", ex)
+        await conn.execute("UPDATE run.case_runs SET status='failed', error=$2 WHERE id=$1", cr,
+                           {"message": "XSS: o marcador injetado foi executado pela página"})
+        r = await effectiveness.assess(conn, ex)
+    assert r["release"]["decision"] in ("não liberar", "sem base para decidir")
+    if r["release"]["decision"] == "não liberar":
+        assert "segurança" in r["release"]["why"]

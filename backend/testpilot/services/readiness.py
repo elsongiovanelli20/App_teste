@@ -76,6 +76,7 @@ async def assess(project_id: int, user_id: int | None = None) -> dict:
                        "ou informe um header de liberação que o backend do app aceite só em HML. Qual opção será usada? "
                        "(sem isso o teste pausa e pede que uma pessoa resolva o desafio na tela)", {"topic": "captcha"}, blocking=False)
     plan = heuristic.structure_plan(text, reqs) if text else {"suites": []}
+    unknown: dict[str, list[str]] = {}     # uma pergunta por campo, com todos os casos que o usam
     for s in plan["suites"]:
         for c in s["cases"]:
             has_check = any((st["parsed"] and st["parsed"]["kind"].startswith(("expect", "api", "probe_"))) or
@@ -87,8 +88,9 @@ async def assess(project_id: int, user_id: int | None = None) -> dict:
                 pr = st["parsed"]
                 if pr and pr["kind"] in ("fill", "select", "expect_field") and labels and pr["args"][0].strip().lower() not in labels \
                         and not pr["args"][0].strip().startswith(("#", "[", "css=", "xpath=", "//")):
-                    add("field_unknown", f"Em {c['code']}, o campo “{pr['args'][0]}” não foi encontrado no mapeamento do app. Qual é o nome exato na tela?",
-                        {"case_code": c["code"], "label": pr["args"][0]}, blocking=False)
+                    unknown.setdefault(pr["args"][0], [])
+                    if c["code"] not in unknown[pr["args"][0]]:
+                        unknown[pr["args"][0]].append(c["code"])
                 if pr is None and c.get("exec_mode") == "script":
                     add("ambiguous_step", f"Em {c['code']}, o passo “{st['action']}” não está claro. Descreva a ação (ex.: clicar \"Salvar\").",
                         {"case_code": c["code"]}, blocking=False)
@@ -116,6 +118,9 @@ async def assess(project_id: int, user_id: int | None = None) -> dict:
             except Exception:  # noqa: BLE001
                 pass
 
+    for label, codes in unknown.items():
+        add("field_unknown", f"O campo “{label}” ({', '.join(codes[:6])}{'…' if len(codes) > 6 else ''}) não foi encontrado no mapeamento "
+                             "do app. Qual é o nome exato na tela?", {"case_codes": codes, "case_code": codes[0], "label": label}, blocking=False)
     async with transaction() as conn:
         # pergunta automática que a nova análise já não levanta (fonte corrigida, regra nova) sai sozinha da fila
         await conn.execute("""UPDATE kb.gaps SET status='dismissed', answer='Resolvida: a análise atual das fontes não levanta mais esta dúvida',
@@ -191,10 +196,10 @@ async def apply_answers(conn, project_id: int, structured: dict) -> dict:
     """Aplica respostas tipadas ao plano estruturado (resultado esperado, nome de campo)."""
     ans = await conn.fetch("SELECT kind, target, answer FROM kb.gaps WHERE project_id=$1 AND status='answered' AND kind IN ('expected','field_unknown')", project_id)
     for a in ans:
-        code = (a["target"] or {}).get("case_code")
+        codes = (a["target"] or {}).get("case_codes") or [(a["target"] or {}).get("case_code")]
         for s in structured["suites"]:
             for c in s["cases"]:
-                if c["code"] != code:
+                if c["code"] not in codes:
                     continue
                 if a["kind"] == "expected":
                     c["expected"] = a["answer"]

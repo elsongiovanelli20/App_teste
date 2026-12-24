@@ -269,7 +269,7 @@ button.navsec:hover { color: var(--side-ink); } button.navsec svg { transition: 
   font: inherit; color: inherit; cursor: pointer; } .kind:hover { border-color: var(--accent); background: var(--accent-soft); }
 .kind span { color: var(--muted); font-size: 12px; }
 
-.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.tabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--line); }   /* quebra a linha em vez de esconder abas fora da tela */
 .tabs button { display: inline-flex; align-items: center; gap: 7px; padding: 10px 14px; border: 0; background: none; font: 600 13px inherit; font-family: inherit; color: var(--muted);
   cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
 .tabs button:hover { color: var(--ink); } .tabs button.on { color: var(--accent); border-bottom-color: var(--accent); }

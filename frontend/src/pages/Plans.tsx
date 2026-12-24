@@ -101,6 +101,7 @@ export function PlanDetail({ id }: { id: number }) {
       {d.versions.length > 1 && <button className="btn" onClick={async () => setCmp(await api.cap("plans.compare", { version_a: d.versions[1].id, version_b: d.versions[0].id }))}>Comparar versões</button>}
       {!approved && can("plans.approve") && <button className="btn p" disabled={busy} onClick={async () => { const r = await run(() => api.cap("plans.approve", { plan_id: id, version_id: v.id })); if (r) { setAsk(r); p.reload(); } }}>Aprovar {v.label}</button>}
       {approved && <button className="btn" onClick={() => panel({ title: `Código gerado · ${d.name}`, width: "xl", href: `#/codigo/${v.id}`, body: <CodePage versionId={v.id} /> })}><Icon name="cpu" />Código gerado</button>}
+      <button className="btn" onClick={() => panel({ title: `Massa de dados · ${d.name} ${v.label}`, width: "xl", body: <TestDataView versionId={v.id} /> })}>Massa de dados</button>
       {(approved || d.current_version_id) && <button className="btn p" onClick={() => setExec(true)}>Executar</button>}
     </>}>
     <div className="inline"><Status s={v.status} />{d.coverage?.uncovered?.length > 0 && <Chip kind="warn">sem caso: {d.coverage.uncovered.join(", ")}</Chip>}</div>
@@ -121,6 +122,9 @@ export function PlanDetail({ id }: { id: number }) {
             {c.steps.map((s: any) => <tr key={s.ord}><td>{s.ord}</td><td>{s.action}</td><td>{s.parsed ? <Chip kind="ok">script: {s.parsed.kind}</Chip> : <Chip kind="info">agente (linguagem natural)</Chip>}</td></tr>)}
             {!c.steps.length && <tr><td colSpan={3} className="sub">Sem passos: o agente executa a partir da descrição e do resultado esperado.</td></tr>}</tbody></table></div>
           {c.agent_instructions && <div className="msg info"><b>Instruções do agente:</b> {c.agent_instructions}</div>}
+          {c.test_data?.massa && <div className="msg info"><b>Massa gerada pelo Provixa.IA</b> — {c.test_data.massa.origem}
+            <ul style={{ margin: "6px 0 0" }}>{Object.entries(c.test_data.massa.campos || {}).map(([k, val]: any) => <li key={k}><b>{k}:</b> <span className="mono">{String(val)}</span></li>)}</ul></div>}
+          {c.test_data?.navegador === "private" && <Chip kind="info">roda em janela anônima/InPrivate</Chip>}
         </div>
       </Card>}
       <Card title="Histórico de versões" style={{ flex: "1 1 260px" }}>
@@ -144,6 +148,7 @@ function RunModal({ planId, cases, onClose }: { planId: number; cases: any[]; on
   const [sel, setSel] = useState<string[]>([]);
   const [build, setBuild] = useState("");
   const [input, setInput] = useState("fast");
+  const [browser, setBrowser] = useState("");
   const [other, setOther] = useState(false);
   const [tu, setTu] = useState(""); const [tp, setTp] = useState("");
   const tempOk = !other || (tu.trim() && tp);
@@ -156,6 +161,17 @@ function RunModal({ planId, cases, onClose }: { planId: number; cases: any[]; on
     <label className="f">Como preencher os formulários<select value={input} onChange={e => setInput(e.target.value)}>
       <option value="fast">Direto (mais rápido)</option><option value="human">Como usuário real (mouse e teclado)</option>
       <option value="both">Os dois, pareados, e comparar (pega máscara, evento de teclado, validação no blur)</option></select></label>
+    <label className="f">Navegador<select value={browser} onChange={e => setBrowser(e.target.value)}>
+      <option value="">Automático — isolado, ou janela anônima/InPrivate quando o app exige (decidido ao gerar o plano)</option>
+      <option value="isolated">Navegador de teste isolado</option>
+      <option value="private">Janela anônima/InPrivate do Chrome/Edge (sem cookies, cache ou sessão anteriores)</option>
+      <option value="profile">Meu navegador — Chrome/Edge instalado, com meu perfil de testes</option>
+      <option value="attach">Meu navegador já aberto (atalho “Provixa.IA · Meu navegador de testes”)</option></select></label>
+    {(browser === "profile" || browser === "attach") && <div className="msg info" style={{ margin: 0 }}>
+      Para sistemas que bloqueiam navegador automatizado. Usa o Chrome ou Edge instalado na máquina de teste, sem as marcas de automação, num
+      perfil de testes separado do seu pessoal: entre uma vez nos seus sistemas por ele (SSO, 2FA) e os logins continuam valendo.
+      Os casos rodam um por vez na janela visível{browser === "attach" ? "; se o navegador não estiver aberto, o Provixa.IA abre" : ""}.
+      {browser === "attach" ? " Neste modo não há vídeo (prints, trace e logs continuam)." : ""}</div>}
     <label className="f">Build / versão do app (opcional)<input value={build} onChange={e => setBuild(e.target.value)} placeholder="4.2.18" /></label>
     <label className="check"><input type="checkbox" checked={other} onChange={e => setOther(e.target.checked)} />Usar outro usuário só nesta execução</label>
     {other && <div className="card" style={{ padding: 12, display: "grid", gap: 8 }}>
@@ -168,7 +184,7 @@ function RunModal({ planId, cases, onClose }: { planId: number; cases: any[]; on
       onChange={e => setSel(e.target.checked ? [...sel, c.code] : sel.filter(x => x !== c.code))} />{c.code} · {c.title}</label>)}</div>
     <button className="btn p" disabled={busy || !tempOk} onClick={async () => {
       const r: any = await run(() => api.cap("executions.start", { plan_id: planId, mode, case_codes: sel.length ? sel : null, build_label: build || null,
-        input_mode: input, ...(other ? { temp_user: tu.trim(), temp_password: tp } : {}) }));
+        input_mode: input, ...(browser ? { browser_mode: browser } : {}), ...(other ? { temp_user: tu.trim(), temp_password: tp } : {}) }));
       setTp("");
       if (r) { onClose(); location.hash = `#/execucoes/${r.execution_id}`; }
     }}>Executar agora</button>
@@ -203,4 +219,33 @@ export function CodePage({ versionId }: { versionId: number }) {
       </Card>
     </div>}
   </Page>;
+}
+
+
+/** Massa de dados da versão: por campo, valores válidos, limites e inválidos (partição de equivalência e valor-limite). */
+export function TestDataView({ versionId }: { versionId: number }) {
+  const r = useCap<any>("testdata.dataset", { version_id: versionId }, { deps: [versionId] });
+  const d = r.data;
+  if (r.error) return <div className="msg warn">{r.error.message}</div>;
+  if (!d) return <div className="empty">Carregando…</div>;
+  const show = (v: string) => v === "" ? <i className="sub">(vazio)</i> : <span className="mono">{v.length > 40 ? `${v.slice(0, 40)}… (${v.length} caracteres)` : v}</span>;
+  return <div className="stack">
+    <div className="sub" style={{ margin: 0 }}>Quando o plano não traz valores (<span className="mono">preencher "Campo"</span>, <span className="mono">com ""</span> ou{" "}
+      <span className="mono">{"{{massa}}"}</span>), o Provixa.IA gera a massa pelo que cada caso testa: valores válidos e coerentes entre si nos casos positivos
+      e um valor inválido do campo citado nos negativos. Documentos têm dígito verificador correto e não pertencem a ninguém de propósito; textos levam a marca [MASSA PROVIXA].
+      Valores escritos por você e credenciais do cofre nunca são trocados.</div>
+    {d.generated.length > 0 && <Card title={`Gerada nos casos (${d.generated.length})`}>
+      <div className="tablewrap"><table><thead><tr><th>Caso</th><th>Campos preenchidos</th></tr></thead><tbody>
+        {d.generated.map((g: any) => <tr key={g.case}><td><b>{g.case}</b><div className="sub" style={{ margin: 0 }}>{g.title}</div></td>
+          <td>{Object.entries(g.campos || {}).map(([k, val]: any) => <div key={k}><b>{k}:</b> <span className="mono">{String(val)}</span></div>)}</td></tr>)}</tbody></table></div></Card>}
+    <Card title={`Campos (${d.fields.length})`}>
+      {!d.fields.length && <div className="empty">Nenhum campo preenchido pelos casos desta versão.</div>}
+      {d.fields.length > 0 && <div className="tablewrap"><table><thead><tr><th>Campo</th><th>Válidos</th><th>Limites</th><th>Inválidos (motivo)</th></tr></thead><tbody>
+        {d.fields.map((f: any) => <tr key={f.field}><td><b>{f.field}</b><div className="inline" style={{ marginTop: 4 }}><Chip>{f.type}</Chip>{f.required && <Chip kind="warn">obrigatório</Chip>}</div>
+          {f.rule && <div className="sub" style={{ margin: 0 }}>{f.rule}</div>}</td>
+          <td>{f.valid.map((x: string, i: number) => <div key={i}>{show(x)}</div>)}</td>
+          <td>{f.boundary.length ? f.boundary.map((x: any, i: number) => <div key={i}>{show(x.value)} <span className="sub">· {x.why}</span></div>) : <span className="sub">—</span>}</td>
+          <td>{f.invalid.map((x: any, i: number) => <div key={i}>{show(x.value)} <span className="sub">· {x.why}</span></div>)}</td></tr>)}</tbody></table></div>}
+    </Card>
+  </div>;
 }

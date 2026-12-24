@@ -83,6 +83,15 @@ CT-007 Revisão confirmada gera protocolo (REQ-013)
 - clicar "#btn-enviar-revisao"
 - verificar url contém "#protocolo-gerado"
 - capturar protocolo
+CT-015 Passo 1 - responsável preenchido com massa gerada pelo Provixa.IA (REQ-010)
+- abrir /cenario-4-interno.html#sinistro-passo-1
+- preencher "Placa do Veículo" com "PQR8K56"
+- aguardar 2
+- verificar visível "#plate-found-section"
+- preencher "#full-name-found"
+- preencher "#phone-found"
+- clicar "Próximo"
+- verificar url contém "#sinistro-passo-4"
 
 Suíte: Acompanhamento do status
 CT-008 Buscar sinistro por protocolo no painel (REQ-020)

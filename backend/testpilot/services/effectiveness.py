@@ -12,6 +12,8 @@ import re
 ASSERT_RX = re.compile(r"\b(verificar|validar|conferir|confirmar|esperar que|deve(m)? (aparecer|exibir|mostrar|estar)|expect|assert|"
                        r"checar|garantir|resultado esperado)\b", re.I)
 
+SECURITY_RX = re.compile(r"\bXSS\b|OWASP|sem login|controle de acesso|upload proibido|inje[cç][aã]o|CSRF|IDOR", re.I)
+
 WEIGHTS = {"requirements": 20, "assertions": 20, "completion": 15, "screens": 10, "evidence": 10, "stability": 10,
            "confidence": 10, "environment": 5}
 LABEL = {"requirements": "Cobertura de requisitos", "assertions": "Força das verificações", "completion": "Execução completa",
@@ -28,7 +30,7 @@ async def assess(conn, execution_id: int) -> dict:
     e = await conn.fetchrow("SELECT id, project_id, pair_id, input_mode FROM run.executions WHERE id=$1", execution_id)
     pid = e["project_id"]
     cases = await conn.fetch("""SELECT cr.id, cr.case_code, cr.case_id, cr.status, cr.attempt, cr.autocorrected, cr.error->>'message' msg,
-                                       c.priority, c.traceability->>'area' area
+                                       c.priority, c.kinds, c.traceability->>'area' area
                                 FROM run.case_runs cr LEFT JOIN plan.cases c ON c.id=cr.case_id WHERE cr.execution_id=$1""", execution_id)
     total = len(cases)
     dims: dict[str, dict] = {}
@@ -128,10 +130,25 @@ async def assess(conn, execution_id: int) -> dict:
     # liberação (só quando o teste é confiável)
     prod_fail = [c["case_code"] for c in cases if c["status"] in ("failed", "error") and c["case_code"] not in env_f]
     crit_fail = [c["case_code"] for c in cases if c["status"] in ("failed", "error") and c["priority"] == "critical"]
+    # vulnerabilidade comprovada ou smoke quebrado bloqueiam a versão, qualquer que seja a prioridade escrita no caso
+    sec_fail = [c["case_code"] for c in cases if c["status"] == "failed" and c["case_code"] in prod_fail
+                and (SECURITY_RX.search(c["msg"] or "") or "security" in (c["kinds"] or []))]
+    smoke_fail = [c["case_code"] for c in cases if c["status"] in ("failed", "error") and c["case_code"] in prod_fail
+                  and "smoke" in (c["kinds"] or [])]
+    many = total >= 5 and len(prod_fail) / total > 0.3
+    blockers = []
+    if crit_fail:
+        blockers.append(f"falha em caso crítico: {', '.join(crit_fail[:5])}")
+    if sec_fail:
+        blockers.append(f"vulnerabilidade de segurança comprovada: {', '.join(sec_fail[:5])}")
+    if smoke_fail:
+        blockers.append(f"caminho principal (smoke) quebrado: {', '.join(smoke_fail[:5])}")
+    if many:
+        blockers.append(f"{len(prod_fail)} de {total} casos com falha de produto (mais de 30%)")
     if verdict == "não efetivo":
         release = {"decision": "sem base para decidir", "why": "o teste não cobriu o suficiente para afirmar que a versão está boa ou ruim"}
-    elif crit_fail:
-        release = {"decision": "não liberar", "why": f"falha em caso crítico: {', '.join(crit_fail[:5])}"}
+    elif blockers:
+        release = {"decision": "não liberar", "why": "; ".join(blockers)}
     elif prod_fail or pending:
         release = {"decision": "liberar com ressalvas", "why": f"{len(prod_fail)} falha(s) de produto e {len(pending)} parecer(es) pendente(s)"}
     elif verdict == "efetivo":

@@ -77,7 +77,46 @@
   - `xpath=//...`
 - Seletor explícito não gera pergunta de "campo não encontrado no mapeamento".
 
-## 9. Instalação por usuário, sem administrador
+## 9. Navegador do próprio usuário (sistemas que bloqueiam o Playwright)
+- No diálogo **Executar plano**, o campo **Navegador** tem estas opções:
+  - **Automático** (padrão): navegador isolado ou janela anônima, conforme a decisão do projeto (veja a seção 10).
+  - **Navegador de teste isolado**.
+  - **Janela anônima/InPrivate** do Chrome ou Edge.
+  - **Meu navegador**: o Chrome ou Edge instalado, com um perfil de testes próprio.
+  - **Meu navegador já aberto**: o Provixa.IA conecta à janela que está aberta e, se ela não estiver, abre.
+- Nos modos do navegador do usuário, o Chrome ou Edge real abre **sem as marcas de automação** que sistemas anti-robô
+  procuram (`--enable-automation`, `navigator.webdriver`).
+- O perfil de testes é separado do perfil pessoal, porque o Chrome não permite automação no perfil padrão. Entre uma vez
+  nos seus sistemas por ele (SSO, 2FA) e os logins continuam valendo.
+- O atalho **Provixa.IA · Meu navegador de testes**, no Menu Iniciar, abre esse perfil. A porta de depuração fica só em
+  127.0.0.1.
+- Nesses modos os casos rodam um por vez, na janela visível. No modo conectado não há vídeo (prints, trace e logs
+  continuam), e o Provixa.IA não injeta relógio, cursor nem headers no navegador do usuário: só na aba do teste.
+
+## 10. Janela anônima/InPrivate decidida na geração do plano
+- Ao gerar o plano, o Provixa.IA lê as fontes. Se elas indicam que o app só abre (ou deve ser testado) em janela anônima
+  ou InPrivate, os casos web passam a rodar assim. Menções negadas, como "não precisa abrir em janela anônima", são
+  ignoradas.
+- O motivo fica no projeto, em **Ambientes e acesso → Navegador dos casos web**. Ali dá para deixar automático ou forçar
+  sempre ou nunca. O assistente guiado também pergunta isso.
+- Um caso pode pedir sozinho, com a linha `- navegador: anônimo` no plano.
+- Implementação: Chrome com `--incognito`, Edge com `-inprivate`, sempre sem marcas de automação.
+
+## 11. Massa de dados gerada quando o plano não traz valores
+- Passo sem valor é completado pelo Provixa.IA de acordo com o que o caso testa. Contam como passo sem valor:
+  `preencher "CPF"`, `com ""`, `{{massa}}`, `<cpf>` e `?`.
+- **Caso positivo**: valores válidos e coerentes entre si (mesma pessoa, mesmo veículo).
+- **Caso negativo**: um valor inválido do campo citado, com o motivo (dígito verificador errado, data futura, e-mail sem
+  domínio...).
+- O tipo do campo vem do contrato de campo, do rótulo ou do id técnico. Por exemplo, `#full-name-found` vira nome,
+  `#phone-found` vira telefone e `#data-hora` vira data e hora.
+- Documentos têm dígito verificador correto e não pertencem a ninguém de propósito; textos levam a marca
+  [MASSA PROVIXA]. Valores escritos pelo usuário e credenciais `{{usuario}}`/`{{senha}}` nunca são trocados.
+- **Planos → Massa de dados** mostra, campo a campo, os valores **válidos**, os **limites** (tamanho máximo, data de
+  hoje) e os **inválidos com o motivo**, pela técnica de partição de equivalência e valor-limite. Mostra também o que foi
+  gerado em cada caso.
+
+## 12. Instalação por usuário, sem administrador
 - `scripts\install-user.ps1` instala em `%LOCALAPPDATA%\Programs\Provixa.IA`:
   - Python e PostgreSQL próprios do usuário, numa porta local;
   - atalhos no Menu Iniciar e na área de trabalho;
@@ -87,7 +126,7 @@
 - `start-user.ps1`, `stop-user.ps1` e `uninstall-user.ps1` iniciam, param e removem a instalação. Ao desinstalar,
   os dados são mantidos, a menos que se use `-RemoveData`.
 
-## 10. Correções feitas ao validar com o Portal de Sinistros
+## 13. Correções feitas ao validar com o Portal de Sinistros
 - A análise de prontidão pedia "resultado esperado" para sondas de segurança, que já verificam sozinhas. Corrigido.
 - Uma área do escopo sem fluxo criava um caso genérico que tomava o código CT-001 do plano do usuário. Agora:
   - os códigos escritos pelo usuário são reservados;
@@ -95,8 +134,22 @@
   - um código repetido com conteúdo diferente ganha sufixo.
 - O assistente guiado copiava o caminho feliz para todas as áreas. Agora ele fica só na área principal.
 - Perguntas automáticas que a análise atual já não levanta saem sozinhas da fila.
+- O runner travava casos com traceback grande, porque a saída do pytest ia para um pipe que só era lido no fim. Agora
+  ela vai para um arquivo.
+- Seletores explícitos passaram a valer também em marcar, verificar visível e verificar habilitado.
+- O modo "usuário real" acusava obstrução quando uma barra fixa (rodapé) cobria o campo. Agora ele centraliza o campo,
+  como uma pessoa rolaria a tela, e só então decide.
+- Caso de agente sem IA que interprete o passo fica **bloqueado (não executado)**, e não "falhou".
+- A liberação passa a ser **não liberar** também quando há:
+  - vulnerabilidade comprovada (XSS, acesso sem login...);
+  - smoke quebrado;
+  - mais de 30% de falhas de produto.
+- A taxa de aprovação conta só os casos concluídos. Execuções interrompidas não entram.
+- Áreas do escopo são associadas pelas palavras do nome: "BPM/Análise" casa com "Atendimento e análise (BPM)".
+- A pergunta de campo não mapeado é feita uma vez por campo, listando os casos que o usam.
+- As abas do projeto quebram a linha em vez de esconder as últimas.
 - O tempo para abrir página subiu para 45 s (`TP_NAV_TIMEOUT_S`). Apps que carregam CSS e JS de CDN estouravam
   10 s.
 
-O exemplo completo está em `exemplos\sinistros\plano-sinistros.txt`: 14 casos em 4 suítes, cobrindo a abertura e o
+O exemplo completo está em `exemplos\sinistros\plano-sinistros.txt`: 15 casos em 4 suítes, cobrindo a abertura e o
 acompanhamento do sinistro e o atendimento do analista.

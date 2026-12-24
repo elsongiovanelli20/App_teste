@@ -29,7 +29,7 @@ async def analytics_overview(ctx: Ctx, project_id: int | None = None, days: int 
                        count(*) FILTER (WHERE cr.status IN ('failed','error')) failed,
                        count(*) FILTER (WHERE cr.regression) regressions,
                        round(avg(cr.duration_ms))::int avg_ms
-                FROM run.case_runs cr WHERE {where} AND cr.status NOT IN ('queued','running') GROUP BY 1 ORDER BY 1""", *args))
+                FROM run.case_runs cr WHERE {where} AND cr.status IN ('passed','failed','error') GROUP BY 1 ORDER BY 1""", *args))
         for s in series:
             s["pass_rate"] = round(s["passed"] / s["cases"], 4) if s["cases"] else None
         tot = rows(await conn.fetch(
@@ -46,12 +46,12 @@ async def analytics_overview(ctx: Ctx, project_id: int | None = None, days: int 
                        sum(coalesce((cr.quality->'a11y'->>'serious')::int, 0)) a11y_serious,
                        sum(coalesce((cr.quality->'visual'->>'changed')::int, 0)) visual_changed,
                        max(coalesce((cr.quality->'perf'->>'lcp_max_ms')::int, 0)) lcp_worst_ms
-                FROM run.case_runs cr WHERE {where} AND cr.status NOT IN ('queued','running')""", *args))[0]
+                FROM run.case_runs cr WHERE {where} AND cr.status IN ('passed','failed','error')""", *args))[0]
         tot["pass_rate"] = round(tot["passed"] / tot["cases"], 4) if tot["cases"] else None
         prev = await conn.fetchrow(
             """SELECT count(*) cases, count(*) FILTER (WHERE cr.status='passed') passed FROM run.case_runs cr
                WHERE cr.finished_at BETWEEN now() - make_interval(days => $1 * 2) AND now() - make_interval(days => $1)
-                 AND ($2::bigint IS NULL OR cr.project_id=$2) AND ($3::bigint[] IS NULL OR cr.project_id = ANY($3))""", *args)
+                 AND cr.status IN ('passed','failed','error') AND ($2::bigint IS NULL OR cr.project_id=$2) AND ($3::bigint[] IS NULL OR cr.project_id = ANY($3))""", *args)
         tot["pass_rate_prev"] = round(prev["passed"] / prev["cases"], 4) if prev["cases"] else None
         sigs = await conn.fetch(
             f"""SELECT fs.id, fs.title, fs.sample_message, fs.step_name, count(*) n, max(cr.finished_at) last_at, fs.defect_key
@@ -71,7 +71,7 @@ async def analytics_overview(ctx: Ctx, project_id: int | None = None, days: int 
                        round(avg(cr.duration_ms))::int avg_ms,
                        (array_agg(cr.status ORDER BY cr.finished_at DESC))[1:8] recent
                 FROM run.case_runs cr JOIN core.projects p ON p.id=cr.project_id LEFT JOIN plan.cases c ON c.id=cr.case_id
-                WHERE {where} AND cr.status NOT IN ('queued','running') GROUP BY cr.case_code, p.key
+                WHERE {where} AND cr.status IN ('passed','failed','error') GROUP BY cr.case_code, p.key
                 HAVING count(*) FILTER (WHERE cr.status IN ('failed','error')) > 0
                 ORDER BY failures DESC, runs DESC LIMIT 10""", *args))
         for w in worst:
@@ -96,7 +96,7 @@ async def analytics_overview(ctx: Ctx, project_id: int | None = None, days: int 
                               AND cr.finished_at > now() - make_interval(days => $2)) passed,
                           (SELECT count(*) FROM run.case_runs cr JOIN plan.cases c ON c.id=cr.case_id
                             WHERE cr.project_id=a.project_id AND c.traceability->>'area' = a.name
-                              AND cr.finished_at > now() - make_interval(days => $2) AND cr.status NOT IN ('queued','running')) runs
+                              AND cr.finished_at > now() - make_interval(days => $2) AND cr.status IN ('passed','failed','error')) runs
                    FROM core.scope_areas a WHERE a.project_id=$1 ORDER BY a.ord, a.id""", project_id, days))
     return {"days": days, "project_id": project_id, "totals": tot, "series": series,
             "causes": {"by_category": [{"category": k, "label": CATEGORIES[k], "n": v} for k, v in cats.most_common()],
@@ -172,7 +172,7 @@ async def analytics_layers(ctx: Ctx, project_id: int | None = None, days: int = 
                    round(avg((cr.quality->'perf'->>'lcp_max_ms')::numeric)) lcp_ms
             FROM run.case_runs cr
             WHERE cr.created_at > now() - make_interval(days => $1) AND ($2::bigint IS NULL OR cr.project_id=$2)
-              AND ($3::bigint[] IS NULL OR cr.project_id = ANY($3)) AND cr.status NOT IN ('queued','running')
+              AND ($3::bigint[] IS NULL OR cr.project_id = ANY($3)) AND cr.status IN ('passed','failed','error')
             GROUP BY 1 ORDER BY 1""", days, project_id, list(scope) if scope is not None else None)
         changes = await conn.fetch("""SELECT c.created_at, (c.summary->>'regressions')::int regressions, (c.summary->>'critical')::int critical,
                     c.summary->>'verdict' verdict, b.label FROM qa.change_reports c JOIN qa.baselines b ON b.id=c.to_id

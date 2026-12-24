@@ -203,7 +203,8 @@ function Environments({ projectId }: { projectId: number }) {
   const [db, setDb] = useState<any>(null);
   const envs = p.data?.environments ?? [];
   return <div className="row">
-    <div className="stack" style={{ flex: "1 1 420px" }}><EnvCard projectId={projectId} /></div>
+    <div className="stack" style={{ flex: "1 1 420px" }}><EnvCard projectId={projectId} />
+      {p.data && <BrowserCard projectId={projectId} browser={p.data.profile?.browser} reload={p.reload} />}</div>
     <div className="stack" style={{ flex: "1 1 420px" }}>
       {envs.map((e: any) => <Card key={e.id} title={`Acesso · ${e.name}`} actions={<Chip kind={String(e.kind).startsWith("prod") ? "bad" : "info"}>{e.kind}</Chip>}>
         <div className="stack">
@@ -272,4 +273,30 @@ function UatSettings({ projectId }: { projectId: number }) {
         <span><b className="mono">{m.code}</b> <span className="sub">{fmtDate(m.queued_at)}{m.summary?.total ? ` · ${m.summary.passed}/${m.summary.total} registro(s) criados` : ""}</span></span><Status s={m.status} /></a>)}
         {!l.data.length && <div className="empty sm">Nenhuma massa gerada ainda.</div>}</div></Card>
   </div>;
+}
+
+
+function BrowserCard({ projectId, browser, reload }: { projectId: number; browser: any; reload: () => void }) {
+  const { busy, run } = useAction();
+  const mode = browser?.source === "manual" ? (browser.private ? "sim" : "nao") : "auto";
+  const set = async (v: string) => {
+    await run(() => api.cap("projects.set_browser", { project_id: projectId, private: v === "auto" ? null : v === "sim" }), "Navegador do projeto atualizado");
+    reload();
+  };
+  return <Card title="Navegador dos casos web">
+    <div className="stack">
+      <div className="inline" style={{ justifyContent: "space-between" }}><span>Abrir em janela anônima/InPrivate</span>
+        <Status s={browser?.private ? "ok" : "pending"} label={browser?.private ? "sim" : "não"} /></div>
+      <div className="sub" style={{ margin: 0 }}>{browser?.private
+        ? <>Decidido {browser.source === "manual" ? "manualmente" : "pelas fontes"}{browser.why && browser.source !== "manual" ? <>: “{browser.why}”</> : null}.</>
+        : browser?.source === "manual" ? "Definido manualmente: nunca em janela anônima."
+        : "Nas fontes não há indicação de que o app só abra em janela anônima. A decisão é revista a cada geração do plano."}</div>
+      <label className="f">Decisão<select value={mode} disabled={busy} onChange={e => set(e.target.value)}>
+        <option value="auto">Automático — o Provixa.IA decide pelas fontes ao gerar o plano</option>
+        <option value="sim">Sempre em janela anônima/InPrivate</option>
+        <option value="nao">Nunca (navegador de teste isolado)</option></select></label>
+      <div className="sub" style={{ margin: 0 }}>Um caso também pode pedir isso sozinho com a linha <span className="mono">- navegador: anônimo</span> no plano.
+        Na hora de executar dá para escolher outro navegador só para aquela execução.</div>
+    </div>
+  </Card>;
 }

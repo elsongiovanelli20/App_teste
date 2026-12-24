@@ -231,7 +231,8 @@ async def projects_list(ctx: Ctx, include_archived: bool = False) -> list[dict]:
                       (SELECT max(queued_at) FROM run.executions e WHERE e.project_id=p.id) last_execution_at,
                       (SELECT count(*) FROM run.executions e WHERE e.project_id=p.id AND e.queued_at > now() - interval '30 days') executions_30d,
                       (SELECT round(100.0 * count(*) FILTER (WHERE cr.status='passed') / nullif(count(*), 0)) FROM run.case_runs cr
-                        WHERE cr.project_id=p.id AND cr.finished_at > now() - interval '30 days') pass_rate_30d,
+                        WHERE cr.project_id=p.id AND cr.finished_at > now() - interval '30 days'
+                          AND cr.status IN ('passed','failed','error')) pass_rate_30d,
                       (SELECT json_build_object('code', e.code, 'status', e.status, 'summary', e.summary) FROM run.executions e
                         WHERE e.project_id=p.id ORDER BY e.queued_at DESC LIMIT 1) last_execution
                FROM core.projects p

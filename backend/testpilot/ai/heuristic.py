@@ -38,6 +38,7 @@ NEGATIVE_HINTS = ("não pode", "nao pode", "não deve", "nao deve", "bloque", "i
 ACTION_RX = [
     ("open", re.compile(r'^abrir\s+(\S+)$', re.I)),
     ("fill", re.compile(r'^preencher\s+"([^"]+)"\s+com\s+"([^"]*)"$', re.I)),
+    ("fill", re.compile(r'^preencher\s+"([^"]+)"()$', re.I)),          # sem valor: o Provixa.IA gera a massa
     ("select", re.compile(r'^selecionar\s+"([^"]+)"\s+op[cç][aã]o\s+"([^"]*)"$', re.I)),
     ("click", re.compile(r'^clicar(?:\s+em)?\s+"([^"]+)"$', re.I)),
     ("expect_text", re.compile(r'^verificar\s+texto\s+"([^"]+)"$', re.I)),
@@ -78,6 +79,24 @@ def _norm(s: str) -> str:
     return "".join(ch for ch in unicodedata.normalize("NFD", s.strip().lower()) if unicodedata.category(ch) != "Mn")
 
 
+PRIVATE_WORDS = re.compile(r"an[oô]nim|privad|inprivate|in-private|incognit", re.I)
+PRIVATE_RX = re.compile(r"(janela|aba|modo|navega[cç][aã]o|guia|sess[aã]o)\s+(an[oô]nima|privada|inprivate|in-private|incognito|an[oô]nimo)"
+                        r"|\binprivate\b|\bincognito\b|\bincógnito\b|modo\s+privado", re.I)
+PRIVATE_NEG = re.compile(r"(n[aã]o|sem)\s+(precisa|necessita|exige|usar|use|é necess[aá]rio)[^.\n]{0,40}$", re.I)
+
+
+def detect_private_browsing(text: str) -> dict | None:
+    """As fontes dizem que o app só abre (ou deve ser testado) em janela anônima/InPrivate? Devolve o trecho que justifica.
+    Ignora menções negadas ("não precisa abrir em janela anônima")."""
+    for m in PRIVATE_RX.finditer(text or ""):
+        before = text[max(0, m.start() - 60):m.start()]
+        if PRIVATE_NEG.search(before):
+            continue
+        a, b = max(0, m.start() - 80), min(len(text), m.end() + 80)
+        return {"private": True, "why": " ".join(text[a:b].split())}
+    return None
+
+
 def parse_step(text: str) -> dict | None:
     t = text.strip().rstrip(".")
     for kind, rx in ACTION_RX:
@@ -99,6 +118,7 @@ class DraftCase:
     exec_mode: str = "script"
     explicit_kinds: list[str] = field(default_factory=list)
     explicit_priority: str | None = None
+    test_data: dict = field(default_factory=dict)
 
 
 def extract_requirements(text: str, default_story: str | None = None) -> list[dict]:
@@ -184,6 +204,10 @@ def structure_plan(plan_text: str, requirements: list[dict]) -> dict:
             if low.startswith("prioridade:"):
                 current_case.explicit_priority = {"alta": "high", "média": "medium", "media": "medium", "baixa": "low"}.get(
                     body.split(":", 1)[1].strip().lower(), "medium")
+                continue
+            if low.startswith("navegador:"):
+                v = _norm(body.split(":", 1)[1])
+                current_case.test_data["navegador"] = "private" if PRIVATE_WORDS.search(v) else "isolated"
                 continue
             if low.startswith("rastreia:"):
                 current_case.requirement_codes += [c.strip().upper() for c in body.split(":", 1)[1].split(",")]

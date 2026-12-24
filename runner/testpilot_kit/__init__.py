@@ -74,7 +74,57 @@ HIT_JS = """(e, p) => { const t = document.elementFromPoint(p.x, p.y);
   if (e === t || e.contains(t) || t.contains(e) || (e.labels && [...e.labels].some(l => l.contains(t)))) return { ok: true };
   const d = t.closest('label'); if (d && (d.control === e)) return { ok: true };
   const cls = (t.className && typeof t.className === 'string') ? '.' + t.className.trim().split(/\\s+/).slice(0, 2).join('.') : '';
-  return { ok: false, over: t.tagName.toLowerCase() + (t.id ? '#' + t.id : '') + cls }; }"""
+  let fixed = false; for (let n = t; n && n !== document.body; n = n.parentElement) {
+    const pos = getComputedStyle(n).position; if (pos === 'fixed' || pos === 'sticky') { fixed = true; break; } }
+  return { ok: false, fixed, over: t.tagName.toLowerCase() + (t.id ? '#' + t.id : '') + cls }; }"""
+
+def find_user_browser() -> str | None:
+    """Chrome ou Edge instalado na máquina (o navegador "de verdade" do usuário)."""
+    import shutil
+    cands = []
+    if os.name == "nt":
+        for base in (os.environ.get("PROGRAMFILES", r"C:\Program Files"), os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
+                     os.environ.get("LOCALAPPDATA", "")):
+            cands += [Path(base) / "Google/Chrome/Application/chrome.exe", Path(base) / "Microsoft/Edge/Application/msedge.exe"]
+    else:
+        cands += [Path(p) for p in (shutil.which("google-chrome") or "", shutil.which("chromium") or "", shutil.which("microsoft-edge") or "") if p]
+        cands.append(Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
+    return next((str(c) for c in cands if str(c) and c.exists()), None)
+
+
+def user_browser_profile() -> str:
+    """Perfil de testes do usuário: separado do perfil pessoal (o Chrome não permite automação no perfil padrão)."""
+    base = Path(os.environ.get("TP_DATA_DIR") or (Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Provixa.IA"))
+    return str(base / "navegador-perfil")
+
+
+def _cdp_alive(url: str) -> bool:
+    import urllib.request
+    try:
+        with urllib.request.urlopen(url.rstrip("/") + "/json/version", timeout=1.5) as r:
+            return r.status == 200
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def launch_user_browser(cdp_url: str, profile: str, url: str | None = None) -> None:
+    """Abre o Chrome/Edge do usuário com o perfil de testes e a porta de depuração local (só 127.0.0.1)."""
+    import subprocess
+    from urllib.parse import urlsplit
+    exe = os.environ.get("TP_BROWSER_EXECUTABLE") or find_user_browser()
+    if not exe:
+        raise RuntimeError("Chrome ou Edge não encontrado nesta máquina para o modo 'meu navegador'")
+    port = urlsplit(cdp_url).port or 9222
+    Path(profile).mkdir(parents=True, exist_ok=True)
+    subprocess.Popen([exe, f"--remote-debugging-port={port}", "--remote-debugging-address=127.0.0.1", f"--user-data-dir={profile}",
+                      "--no-first-run", "--no-default-browser-check", *( [url] if url else [] )],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+    end = time.time() + 20
+    while time.time() < end and not _cdp_alive(cdp_url):
+        time.sleep(0.3)
+    if not _cdp_alive(cdp_url):
+        raise RuntimeError("O navegador do usuário abriu, mas não respondeu na porta de depuração local")
+
 
 # Camada visual só para o vídeo: cursor, clique e teclas. pointer-events:none e aria-hidden: não interfere no app.
 OVERLAY_JS = r"""(() => { if (window.__tpOverlay) return; window.__tpOverlay = 1;
@@ -202,6 +252,7 @@ class TP:
           profile  — perfil persistente do usuário (TP_BROWSER_PROFILE_DIR): sessões, cookies e logins já feitos continuam
                      valendo, o que evita refazer login e reduz desafios anti-robô nos SEUS apps
           attach   — conecta ao Chrome que o usuário já abriu logado (TP_CDP_URL, ex.: http://127.0.0.1:9222)
+          private  — Chrome/Edge instalado em janela anônima/InPrivate (apps que só abrem sem sessão/cache anteriores)
         """
         if self.page:
             return self.page
@@ -216,29 +267,54 @@ class TP:
         elif channel:
             kw["channel"] = channel
         video = {"record_video_dir": str(self.evidence_dir / "video"), "record_video_size": dict(self.viewport)} if self.video else {}
+        cdp = os.environ.get("TP_CDP_URL", "http://127.0.0.1:9222")
+        prof = os.environ.get("TP_BROWSER_PROFILE_DIR") or user_browser_profile()
+        if mode == "profile" and _cdp_alive(cdp):
+            mode = "attach"     # o navegador de testes do usuário já está aberto com esse perfil: usa ele em vez de abrir outro
         if mode == "attach":
-            self._browser = self._pw.chromium.connect_over_cdp(os.environ.get("TP_CDP_URL", "http://127.0.0.1:9222"))
+            if not _cdp_alive(cdp):
+                launch_user_browser(cdp, prof)
+            self._browser = self._pw.chromium.connect_over_cdp(cdp)
             ctx = self._browser.contexts[0] if self._browser.contexts else self._browser.new_context()
             self._attached = True
+            self.rec.note("Navegador do usuário (conectado): Chrome/Edge real, sem marcas de automação; vídeo não disponível neste modo")
         elif mode == "profile":
-            prof = os.environ.get("TP_BROWSER_PROFILE_DIR") or str(Path.home() / "TestPilotBrowserProfile")
-            ctx = self._pw.chromium.launch_persistent_context(prof, viewport={"width": 1366, "height": 768}, locale="pt-BR",
-                                                              **{**kw, "headless": False if os.environ.get("TP_HEADLESS") != "1" else True}, **video)
+            # Chrome/Edge instalado + perfil próprio de testes, sem os sinais que sistemas anti-robô procuram
+            # (--enable-automation, navigator.webdriver): sessões e logins feitos nesse perfil continuam valendo
+            exe = os.environ.get("TP_BROWSER_EXECUTABLE") or find_user_browser()
+            pkw = {"executable_path": exe} if exe else ({"channel": channel} if channel else {"channel": "msedge" if os.name == "nt" else "chrome"})
+            ctx = self._pw.chromium.launch_persistent_context(
+                prof, headless=False, viewport={"width": 1366, "height": 768}, locale="pt-BR",
+                ignore_default_args=["--enable-automation"], args=["--disable-blink-features=AutomationControlled", "--no-first-run"],
+                **pkw, **video)
             self._persistent = ctx
+            self.rec.note("Navegador do usuário (perfil de testes): Chrome/Edge real, sem marcas de automação")
+        elif mode == "private":
+            # janela anônima/InPrivate do Chrome/Edge instalado: sem cookies, cache ou sessão de antes (há apps que só abrem assim)
+            exe = os.environ.get("TP_BROWSER_EXECUTABLE") or find_user_browser()
+            pkw = {"executable_path": exe} if exe else ({"channel": channel} if channel else {})
+            flag = "-inprivate" if "edge" in (exe or channel or "").lower() else "--incognito"
+            self._browser = self._pw.chromium.launch(headless=self.headless, ignore_default_args=["--enable-automation"],
+                                                     args=[flag, "--disable-blink-features=AutomationControlled", "--no-first-run"], **pkw)
+            ctx = self._browser.new_context(viewport=self.viewport, locale="pt-BR", timezone_id=self.timezone, **video)
+            self.rec.note("Janela anônima/InPrivate do " + ("Edge" if flag == "-inprivate" else "Chrome") + ": sem cookies, cache ou sessão anteriores")
         else:
             self._browser = self._pw.chromium.launch(**kw)
             ctx = self._browser.new_context(viewport=self.viewport, locale="pt-BR", timezone_id=self.timezone,
                                             is_mobile=self.viewport["width"] < 600, has_touch=self.viewport["width"] < 600, **video)
-        self._install_controls(ctx)
-        if self.video:
+        if not self._attached:   # no navegador real do usuário não injeta relógio/semente/cursor (valeriam para todas as abas dele)
+            self._install_controls(ctx)
+        if self.video and not self._attached:
             try:   # cursor, clique e teclas visíveis no vídeo (somem nos prints; senhas aparecem como •)
                 ctx.add_init_script(OVERLAY_JS.replace("__MODE__", "usuário real" if self.input_mode == "human" else "rápido"))
             except Exception:  # noqa: BLE001
                 pass
         extra = json.loads(os.environ.get("TP_EXTRA_HEADERS", "{}") or "{}")
-        if extra:  # liberação do ambiente de teste (ex.: header que o backend do app aceita só em HML)
+        if extra and not self._attached:  # liberação do ambiente de teste (ex.: header que o backend do app aceita só em HML)
             ctx.set_extra_http_headers(extra)
         self.page = ctx.new_page()
+        if self._attached and extra:
+            self.page.set_extra_http_headers(extra)
         self.page.set_default_timeout(self.timeout_ms)
         # abrir página espera mais que um passo: apps reais carregam CSS/JS de CDN antes do DOM ficar pronto
         self.page.set_default_navigation_timeout(max(self.timeout_ms, int(float(os.environ.get("TP_NAV_TIMEOUT_S", "45")) * 1000)))
@@ -661,6 +737,15 @@ class TP:
         x = b["x"] + b["width"] * random.uniform(0.35, 0.65)
         y = b["y"] + b["height"] * random.uniform(0.35, 0.65)
         hit = el.evaluate(HIT_JS, {"x": x, "y": y})
+        if not hit["ok"] and hit.get("fixed"):
+            # barra fixa (rodapé/cabeçalho) por cima: uma pessoa rola a tela até o campo ficar livre. Centraliza e confere de novo;
+            # só é falha se o campo continua coberto mesmo no meio da tela
+            el.evaluate("e => e.scrollIntoView({block: 'center', inline: 'nearest'})")
+            self.page.wait_for_timeout(150)
+            b = el.bounding_box() or b
+            x = b["x"] + b["width"] * random.uniform(0.35, 0.65)
+            y = b["y"] + b["height"] * random.uniform(0.35, 0.65)
+            hit = el.evaluate(HIT_JS, {"x": x, "y": y})
         if not hit["ok"]:
             raise StepFailed(f'No modo usuário real o clique em "{label}" cai em outro elemento ({hit["over"]}) que está por cima. '
                              "Uma pessoa não consegue clicar aqui; o preenchimento direto (fast) não percebe isso.")

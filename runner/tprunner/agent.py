@@ -119,6 +119,8 @@ def _run_builtin(runner, job: dict) -> None:
     for k, e in (("browser_mode", "TP_BROWSER_MODE"), ("profile_dir", "TP_BROWSER_PROFILE_DIR"), ("cdp_url", "TP_CDP_URL")):
         if runner.cfg.get(k):
             os.environ[e] = str(runner.cfg[k])
+    if runner.browser_mode(job):
+        os.environ["TP_BROWSER_MODE"] = runner.browser_mode(job)
     tp = TP()
     import threading
     hdone = threading.Event()
@@ -159,8 +161,11 @@ def _run_builtin(runner, job: dict) -> None:
                 if action:
                     act("thought", {"source": "ia", "plan": action})
             if action is None:
-                with _step_ctx(tp, i, step):
-                    raise StepFailed("O agente não conseguiu interpretar este passo (configure um provedor de IA ou use frases objetivas)")
+                # sem IA que entenda o passo o caso não foi testado: fica bloqueado (não é defeito do app nem falha do teste)
+                act("blocked", {"step": step})
+                status, error = "blocked", (f"Não executado: o passo “{step[:160]}” precisa de um provedor de IA para o agente "
+                                            "(Administração → IA, tarefa Agente) ou de uma frase objetiva (ex.: clicar \"Salvar\")")
+                break
             loop = guard.loop_check(action) if from_ai else None
             if loop:
                 act("loop_detected", {"reason": loop})

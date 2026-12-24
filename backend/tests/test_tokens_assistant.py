@@ -70,7 +70,7 @@ def test_onboarding_flow_and_validation():
     a: dict = {}
     seen = []
     answers = {"name": "Portal de Sinistros", "key": None, "app_type": "web", "base_url": "https://hml.exemplo.com.br", "env_kind": "hml",
-               "login": "sim", "goal": "Segurado abre sinistro", "scope_mode": "full", "happy_path": "Abrir\nEnviar", "expected": "Protocolo",
+               "login": "sim", "private": "auto", "goal": "Segurado abre sinistro", "scope_mode": "full", "happy_path": "Abrir\nEnviar", "expected": "Protocolo",
                "rules": "", "negatives": "", "docs": "", "repo": "", "database": "nao", "security": "sim", "input_mode": "both", "uat": "sim"}
     while (q := onboarding.next_question(a)):
         seen.append(q["id"])
@@ -177,3 +177,33 @@ def test_coverage_cases_take_free_codes():
     p = heuristic.structure_plan(txt, [{"code": "REQ-1", "kind": "requirement", "text": "a"}, {"code": "REQ-2", "kind": "requirement", "text": "b"}])
     codes = [c["code"] for s in p["suites"] for c in s["cases"]]
     assert codes == ["CT-001", "CT-002", "CT-003"]
+
+
+def test_private_browsing_detection_and_directive():
+    from testpilot.ai import heuristic
+    assert heuristic.detect_private_browsing("O portal só abre em janela anônima por causa do SSO.")["private"]
+    assert heuristic.detect_private_browsing("Use o Edge InPrivate para acessar")["private"]
+    assert heuristic.detect_private_browsing("Não precisa abrir em janela anônima.") is None
+    assert heuristic.detect_private_browsing("Tela de cadastro com nome e CPF") is None
+    p = heuristic.structure_plan('Suíte: A\nCT-001 Login\n- navegador: anônimo\n- abrir /\n- verificar texto "ok"\n', [])
+    assert p["suites"][0]["cases"][0]["test_data"]["navegador"] == "private"
+
+
+def test_generated_test_data_respects_user_values_and_negatives():
+    from testpilot.ai import heuristic
+    from testpilot.services.testdata import _dv11, fill_plan
+    txt = ('Suíte: Cadastro\nCT-001 Cadastro com CPF\n- abrir /\n- preencher "CPF"\n- preencher "E-mail" com "fixo@example.com"\n'
+           '- preencher "Senha" com "{{senha}}"\n- verificar texto "ok"\n'
+           'CT-002 CPF inválido é recusado\n- tipo: negativo\n- abrir /\n- preencher "CPF" com "{{massa}}"\n- verificar texto "inválido"\n')
+    p = heuristic.structure_plan(txt, [])
+    assert p["suites"][0]["cases"][0]["steps"][1]["parsed"]["kind"] == "fill"       # "preencher" sem valor é passo de script
+    r = fill_plan(p, [], seed=3)
+    c1, c2 = p["suites"][0]["cases"]
+    acts1 = [s["action"] for s in c1["steps"]]
+    assert 'preencher "E-mail" com "fixo@example.com"' in acts1 and 'preencher "Senha" com "{{senha}}"' in acts1
+    import re
+    cpf = re.search(r'"CPF" com "([^"]+)"', acts1[1]).group(1)
+    d = [int(x) for x in re.sub(r"\D", "", cpf)]
+    assert d[9] == _dv11(d[:9], list(range(10, 1, -1))) and d[10] == _dv11(d[:10], list(range(11, 1, -1)))   # CPF válido
+    assert "inválido" in c2["test_data"]["massa"]["campos"]["CPF"] and r["filled_steps"] == 2
+    assert any(f["field"] == "CPF" and f["invalid"] for f in r["fields"])

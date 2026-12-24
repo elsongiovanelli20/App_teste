@@ -188,6 +188,7 @@ $menu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Provixa.IA
 New-Item -ItemType Directory -Force -Path $menu | Out-Null
 $ico = "$Install\scripts\provixa.ico"
 New-Shortcut "$menu\Provixa.IA.lnk" $ps "$startArgs -Open" $Install $ico
+New-Shortcut "$menu\Provixa.IA · Meu navegador de testes.lnk" $ps "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Install\scripts\meu-navegador.ps1`"" $Install $ico
 New-Shortcut "$menu\Parar o Provixa.IA.lnk" $ps "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Install\scripts\stop-user.ps1`"" $Install $ico
 New-Shortcut "$menu\Desinstalar o Provixa.IA.lnk" $ps "-NoProfile -ExecutionPolicy Bypass -File `"$Install\scripts\uninstall-user.ps1`"" $Install $ico
 New-Shortcut (Join-Path ([Environment]::GetFolderPath("Desktop")) "Provixa.IA.lnk") $ps "$startArgs -Open" $Install $ico

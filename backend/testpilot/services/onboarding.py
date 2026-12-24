@@ -26,6 +26,9 @@ QUESTIONS = [
      "placeholder": "https://hml.minhaempresa.com.br"},
     {"id": "env_kind", "type": "choice", "q": "Que ambiente é esse? (produção não é permitido para testes que gravam dados)", "options": ENV_KINDS},
     {"id": "login", "type": "choice", "q": "O app pede login?", "options": [("sim", "Sim"), ("nao", "Não"), ("sso", "Sim, por SSO corporativo")]},
+    {"id": "private", "type": "choice", "q": "O app precisa abrir em janela anônima/InPrivate (ex.: só funciona sem login, cookies ou cache anteriores)?",
+     "options": [("auto", "Não sei — o Provixa.IA decide pelos documentos"), ("sim", "Sim, sempre em janela anônima"), ("nao", "Não")],
+     "when": lambda a: a.get("app_type") in ("web", "mixed"), "optional": True},
     {"id": "goal", "type": "textarea", "q": "Em poucas frases: o que o app faz e quem usa?",
      "placeholder": "Ex.: o segurado abre um sinistro de colisão e acompanha o status; o analista avalia e decide."},
     {"id": "scope_mode", "type": "choice", "q": "Vamos testar o app inteiro ou só algumas áreas?", "options": [("full", "O app inteiro"), ("partial", "Só algumas áreas")]},
@@ -164,6 +167,9 @@ async def onboarding_finish(ctx: Ctx, answers: dict, start: bool = True) -> dict
     else:
         await scope.scope_save_area(ctx, project_id=pid, name="Caminho feliz", goal=a.get("expected") or a.get("goal") or "",
                                     flows=[{"name": "principal", "steps": steps, "expected": a.get("expected")}] if steps else None)
+    if a.get("private") in ("sim", "nao"):
+        await plans.projects_set_browser(ctx, project_id=pid, private=a["private"] == "sim")
+        done.append({"step": "Janela anônima/InPrivate: " + ("sempre" if a["private"] == "sim" else "não")})
     await scope.scope_set_mode(ctx, project_id=pid, mode="focused" if a["scope_mode"] == "partial" else "full", notes=a.get("goal"))
     src = await knowledge.sources_add_text(ctx, project_id=pid, title="Briefing do assistente", content=briefing(a), kind="test_plan_text")
     done.append({"step": "Briefing salvo como fonte", "detail": "objetivo, caminho feliz, regras e negativos"})
