@@ -129,7 +129,7 @@ export function PlanDetail({ id }: { id: number }) {
       </Card>}
       <Card title="Histórico de versões" style={{ flex: "1 1 260px" }}>
         <div className="stack">{d.versions.map((x: any) => <div key={x.id} className="inline" style={{ alignItems: "flex-start" }}><Status s={x.status} label={x.label} />
-          <div style={{ flex: 1, fontSize: 13 }}><b>{x.status === "approved" ? `Aprovado por ${x.approved_by}` : x.generated_by === "ai" ? "Gerado pela IA" : x.generated_by === "ai_adjustment" ? "Ajuste da IA (contestação)" : `Edição · ${x.created_by ?? ""}`}</b>
+          <div style={{ flex: 1, fontSize: 13 }}><b>{x.status === "approved" ? x.approved_by ? `Aprovado por ${x.approved_by}` : "Aprovado (automação do sistema)" : x.generated_by === "ai" ? "Gerado pela IA" : x.generated_by === "ai_adjustment" ? "Ajuste da IA (contestação)" : x.created_by ? `Edição · ${x.created_by}` : "Edição"}</b>
             <div className="sub" style={{ margin: 0 }}>{fmtDate(x.created_at)} {x.change_summary?.adjusted_case ? `· ${x.change_summary.adjusted_case}` : ""}</div></div>
           {x.id !== v.id && <button className="btn sm" onClick={() => setVid(x.id)}>Ver</button>}</div>)}
           <button className="btn sm" onClick={async () => { await run(() => api.cap("plans.restore_version", { plan_id: id, version_id: v.id }), "Nova versão criada a partir desta"); p.reload(); }}>Restaurar esta versão</button></div>
