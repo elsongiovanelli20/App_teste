@@ -1,4 +1,4 @@
-﻿# Orqion Provixa 1.4 · Projetos, assistente guiado, replay sem IA e instalação sem administrador
+# Orqion Provixa 1.4 · Projetos, assistente guiado, replay sem IA e instalação sem administrador
 
 ## 1. Projetos como área de trabalho (menu Projetos → Apps em teste)
 - Cada app em teste aparece como um cartão com:
@@ -161,6 +161,11 @@
   - o requisito só conta como exercitado se o caso concluiu (passou ou falhou);
   - caso bloqueado pela ferramenta pesa na dimensão "ambiente";
   - listagem de pasta do servidor e arquivos (.md, .png, .pdf...) não contam como telas.
+- Regressão só é marcada quando a execução de referência usou o mesmo critério de avaliação. Se a ferramenta passou a
+  reprovar algo novo (ex.: exceção JavaScript), isso não aparece como regressão do app.
+- A decisão de liberação conta defeitos distintos (a mesma causa em 3 casos é 1 defeito), cada um com nome legível.
+  Falha sem causa provável vai para análise e não conta como defeito de produto.
+- A sonda de XSS não gera mais um 404 falso no console do app.
 - A página Evidências abre direto na última rodada concluída.
 - O rótulo do plano não repete a versão ("v1 v1").
 
