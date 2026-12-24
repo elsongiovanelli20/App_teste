@@ -264,7 +264,7 @@ export function LicensePage() {
 }
 
 export function ObservabilityPage() {
-  const { has } = useApp();
+  const { has, panel } = useApp();
   const [hours, setHours] = useState(24);
   const h = useCap(has("observability") ? "obs.health" : null, {}, { poll: 15000 });
   const s = useCap(has("observability") ? "obs.summary" : null, { hours }, { poll: 15000, deps: [hours] });
@@ -278,18 +278,30 @@ export function ObservabilityPage() {
   const days = Math.max(1, Math.ceil(hours / 24));
   const ef = { last_days: days };
   const max = Math.max(1, ...(sd?.hourly ?? []).map((x: any) => x.passed + x.failed));
-  const tile = (ok: boolean, title: string, detail: string) => <div className="card pad stack" style={ok ? undefined : { borderColor: "var(--warn-line)", background: "var(--warn-bg)" }}>
-    <Status s={ok ? "ok" : "open"} label={ok ? "✓ Operando" : "! Atenção"} /><b>{title}</b><span className="sub" style={{ margin: 0 }}>{detail}</span></div>;
+  // cartão em atenção é clicável: abre o motivo, as ocorrências e o que fazer
+  const tile = (ok: boolean, title: string, detail: string, explain?: { kind: string; key: string } | string) => {
+    const open = () => panel({ title, width: "lg", body: typeof explain === "string" ? <div className="stack"><p>{explain}</p><p className="sub">{detail}</p></div>
+      : <ExplainPanel kind={explain!.kind} k={explain!.key} hours={hours} /> });
+    const body = <><Status s={ok ? "ok" : "open"} label={ok ? "✓ Operando" : "! Atenção"} /><b>{title}</b><span className="sub" style={{ margin: 0 }}>{detail}</span>
+      {!ok && explain && <span className="sub" style={{ margin: 0, color: "var(--warn-ink, #92400E)", fontWeight: 600 }}>Ver motivo →</span>}</>;
+    return !ok && explain
+      ? <button className="card pad stack tile-btn" style={{ borderColor: "var(--warn-line)", background: "var(--warn-bg)", textAlign: "left", cursor: "pointer" }} onClick={open}>{body}</button>
+      : <div className="card pad stack" style={ok ? undefined : { borderColor: "var(--warn-line)", background: "var(--warn-bg)" }}>{body}</div>;
+  };
   return <Page kicker="Administração" title="Observabilidade" sub="Saúde da plataforma, execuções, uso de IA, alertas e logs."
     actions={<div className="inline">{[1, 24, 168, 720].map(x => <button key={x} className={`btn sm ${hours === x ? "p" : ""}`} onClick={() => setHours(x)}>{x === 1 ? "1 h" : x === 24 ? "24 h" : x === 168 ? "7 dias" : "30 dias"}</button>)}
       <a className="btn sm" href="#/relatorios">Relatórios com filtros</a></div>}>
     {hd && <section className="grid g5">
-      {tile(hd.database.ok, "Banco de dados", `PostgreSQL · ${hd.database.size}`)}
-      {tile((hd.queue.dead_24h ?? 0) === 0, "Fila de trabalhos", `${hd.queue.ready} aguardando · ${hd.queue.leased} em execução · ${hd.queue.dead_24h ?? 0} falhas definitivas`)}
-      {tile(hd.machines.online === hd.machines.total, "Máquinas", `${hd.machines.online} de ${hd.machines.total} online`)}
-      {tile((hd.root_dir.free_gb ?? 999) > 20, "Diretório raiz", `${hd.root_dir.path} · ${hd.root_dir.free_gb ?? "?"} GB livres`)}
-      {tile(hd.license.status === "active" && hd.license.days_left > 30, "Licença", `${hd.license.days_left} dias · ${hd.license.limits?.max_users ?? "?"} usuários`)}
-      {(hd.ai ?? []).map((a: any) => tile(a.errors === 0, `IA · ${a.provider}`, `${a.calls} chamadas · p95 ${Math.round(a.p95_ms ?? 0)} ms · ${a.errors} erros`))}
+      {tile(hd.database.ok, "Banco de dados", `PostgreSQL · ${hd.database.size}`, "O banco não respondeu à verificação. Confira se o serviço PostgreSQL está ativo e o espaço em disco.")}
+      {tile((hd.queue.dead_24h ?? 0) === 0, "Fila de trabalhos", `${hd.queue.ready} aguardando · ${hd.queue.leased} em execução · ${hd.queue.dead_24h ?? 0} falhas definitivas`,
+        "Trabalhos que esgotaram as tentativas nas últimas 24 h. Abra Execuções e veja os casos com erro de ferramenta; os logs do runner ficam em Operação → Logs.")}
+      {tile(hd.machines.online === hd.machines.total, "Máquinas", `${hd.machines.online} de ${hd.machines.total} online`,
+        "Alguma máquina de execução está sem sinal. Abra Agentes e aprovações e confira se o runner está aberto nela.")}
+      {tile((hd.root_dir.free_gb ?? 999) > 20, "Diretório raiz", `${hd.root_dir.path} · ${hd.root_dir.free_gb ?? "?"} GB livres`,
+        "Menos de 20 GB livres no diretório das evidências. Vídeos e traces ocupam espaço: ajuste a retenção em Configurações.")}
+      {tile(hd.license.status === "active" && hd.license.days_left > 30, "Licença", `${hd.license.days_left} dias · ${hd.license.limits?.max_users ?? "?"} usuários`,
+        "A licença vence em menos de 30 dias ou não está ativa. Renove em Configurações → Licença.")}
+      {(hd.ai ?? []).map((a: any) => tile(a.errors === 0, `IA · ${a.provider}`, `${a.calls} chamadas · p95 ${Math.round(a.p95_ms ?? 0)} ms · ${a.errors} erros`, { kind: "ai", key: a.provider }))}
     </section>}
     <div className="inline" style={{ justifyContent: "space-between" }}><h2>Indicadores do período</h2>
       <span className="inline"><span className="sub" style={{ margin: 0 }}>Execuções</span><ExportButtons kind="executions" filters={ef} compact />
@@ -309,7 +321,9 @@ export function ObservabilityPage() {
         <div className="inline" style={{ fontSize: 12, marginTop: 8 }}><span className="inline"><i style={{ width: 10, height: 10, background: "#257de0", borderRadius: 2 }} />Passou</span><span className="inline"><i style={{ width: 10, height: 10, background: "#f47230", borderRadius: 2 }} />Falhou</span></div>
       </Card>
       <Card title={`Alertas (${al.data?.length ?? 0})`} style={{ flex: "1 1 320px" }} actions={<ExportButtons kind="alerts" filters={ef} compact />}>
-        <div className="stack">{(al.data ?? []).map(a => <div key={a.id} className="msg warn"><b>{a.title}</b><div className="sub" style={{ margin: 0 }}>{a.severity} · {fmtDate(a.opened_at)} · {a.channels.join(", ")}</div></div>)}
+        <div className="stack">{(al.data ?? []).map(a => <button key={a.id} className="msg warn tile-btn" style={{ textAlign: "left", cursor: "pointer", width: "100%" }}
+          onClick={() => panel({ title: "Alerta", width: "lg", body: <ExplainPanel kind="alert" k={String(a.id)} hours={hours} /> })}>
+          <b>{a.title}</b><div className="sub" style={{ margin: 0 }}>{a.severity} · aberto {fmtDate(a.opened_at)} · {a.channels.join(", ")} · <u>ver motivo</u></div></button>)}
           {!al.data?.length && <span className="sub">Nenhum alerta aberto.</span>}</div>
       </Card>
     </div>
@@ -324,4 +338,25 @@ export function ObservabilityPage() {
       </Card>
     </div>
   </Page>;
+}
+
+
+function ExplainPanel({ kind, k, hours }: { kind: string; k: string; hours: number }) {
+  const r = useCap<any>("obs.explain", { kind, key: k, hours: Math.max(24, hours) }, { deps: [kind, k] });
+  const d = r.data;
+  if (r.error) return <div className="msg bad">{r.error.message}</div>;
+  if (!d) return <div className="skel" style={{ height: 160 }} />;
+  return <div className="stack">
+    <div className="msg warn"><b>{d.title}</b><div>{d.what}</div></div>
+    {d.todo && <div className="msg"><b>O que fazer:</b> {d.todo} {d.link && <a href={d.link}>Abrir</a>}</div>}
+    {d.groups && <Card title="Causas (agrupadas)">
+      {!d.groups.length && <span className="sub">Nenhum erro no período.</span>}
+      <div className="stack">{d.groups.map((g: any) => <div key={g.cause} className="card pad stack" style={{ gap: 4 }}>
+        <div className="inline"><b>{g.cause || "erro"}</b><Chip kind="bad">{g.count}×</Chip><span className="sub" style={{ margin: 0 }}>tarefas: {g.tasks.join(", ")}</span></div>
+        <span className="mono" style={{ fontSize: 12 }}>{g.sample}</span>
+        <span><b>O que fazer:</b> {g.advice}</span></div>)}</div></Card>}
+    {d.recent?.length > 0 && <Card title="Ocorrências recentes"><table><thead><tr><th>Quando</th><th>Tarefa</th><th>Modelo</th><th>Erro</th></tr></thead>
+      <tbody>{d.recent.map((e: any, i: number) => <tr key={i}><td>{fmtDate(e.created_at)}</td><td>{e.task}</td><td className="mono">{e.model ?? "—"}</td><td className="mono" style={{ fontSize: 12 }}>{e.error}</td></tr>)}</tbody></table></Card>}
+    {d.alert && <Card title="Dados do alerta"><pre className="mono" style={{ margin: 0, whiteSpace: "pre-wrap", fontSize: 12 }}>{JSON.stringify(d.alert.details, null, 2)}</pre></Card>}
+  </div>;
 }

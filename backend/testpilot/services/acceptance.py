@@ -222,10 +222,20 @@ async def evaluate_gate(project_id: int, ref_kind: str, ref_key: str, execution_
                LEFT JOIN plan.cases c ON c.id=cr.case_id AND c.version_id=(SELECT version_id FROM run.executions WHERE id=$3)
                WHERE r.project_id=$1 AND r.kind='acceptance_criterion' AND r.active AND ($2::text IS NULL OR r.story_key=$2)
                GROUP BY r.code, r.text ORDER BY r.code""", project_id, story_key, execution_id)
+        ac_source = "critérios de aceite"
+        if not acs:   # sem AC-n nas fontes: a entrega é julgada pelos requisitos e regras que o plano cobre
+            acs = await conn.fetch(
+                """SELECT r.code, r.text, array_agg(DISTINCT c.code) FILTER (WHERE c.code IS NOT NULL) cases
+                   FROM kb.requirements r LEFT JOIN plan.case_requirements cr ON cr.requirement_id=r.id
+                   LEFT JOIN plan.cases c ON c.id=cr.case_id AND c.version_id=(SELECT version_id FROM run.executions WHERE id=$2)
+                   WHERE r.project_id=$1 AND r.active GROUP BY r.code, r.text ORDER BY r.code""", project_id, execution_id)
+            ac_source = "requisitos e regras das fontes"
     status_by_code = {c["case_code"]: c for c in cases}
     ac_rows, ac_fail = [], 0
     for a in acs:
-        res = [status_by_code[c] for c in (a["cases"] or []) if c in status_by_code]
+        # só caso concluído julga o requisito: bloqueado/pulado não prova nem reprova
+        res = [status_by_code[c] for c in (a["cases"] or []) if c in status_by_code
+               and status_by_code[c]["status"] in ("passed", "failed", "error")]
         if not res:
             st = "not_tested"
         elif all(r["status"] == "passed" and verdicts.get(r["case_code"]) != "not_acceptable" for r in res):
@@ -241,8 +251,10 @@ async def evaluate_gate(project_id: int, ref_kind: str, ref_key: str, execution_
     not_acc = [k for k, v in verdicts.items() if v == "not_acceptable" and k not in quarantined]
     uncertain = [k for k, v in verdicts.items() if v == "uncertain"]
     criteria = [
-        {"code": "acceptance", "label": "Critérios de aceite", "status": "blocking" if ac_fail else "ok",
-         "detail": f"{sum(1 for r in ac_rows if r['status'] == 'met')}/{len(ac_rows)} atendidos"},
+        {"code": "acceptance", "label": "Critérios de aceite" if ac_source == "critérios de aceite" else "Requisitos e regras",
+         "status": "blocking" if ac_fail else ("review" if any(r["status"] == "not_tested" for r in ac_rows) else "ok"),
+         "detail": f"{sum(1 for r in ac_rows if r['status'] == 'met')}/{len(ac_rows)} atendidos"
+                   + (f" · {sum(1 for r in ac_rows if r['status'] == 'not_tested')} sem teste concluído" if any(r["status"] == "not_tested" for r in ac_rows) else "")},
         {"code": "regression", "label": "Regressão", "status": "blocking" if regressions else "ok", "detail": ", ".join(regressions) or "nenhuma"},
         {"code": "failures", "label": "Falhas novas", "status": "blocking" if failures else "ok", "detail": ", ".join(failures) or "nenhuma"},
         {"code": "verdicts", "label": "Parecer de aceitação", "status": "blocking" if not_acc else ("review" if uncertain else "ok"),

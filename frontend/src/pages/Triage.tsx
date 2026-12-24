@@ -2,6 +2,7 @@ import { useState } from "react";
 import { api, fmtDate } from "../api";
 import { Card, Chip, Icon, Modal, Page, Tabs, useAction, useApp, useCap } from "../ui";
 import { openExecution } from "./Runs";
+import { CaseEvidence } from "./Run";
 
 // Triagem: falhas agrupadas pela mesma causa, causa provável, defeito vinculado e quarentena de instáveis.
 const CAT: Record<string, [string, string]> = {
@@ -36,6 +37,8 @@ export function FailureClusters({ projectId, executionId, days = 14, compact = f
   if (!d.groups.length) return compact ? null : <div className="card empty"><Icon name="check" size={26} /><h2>Nenhuma falha no período</h2></div>;
   const openDefect = (g: any) => panel({ title: g.defect ? `Defeito ${g.defect.key}` : "Abrir defeito", sub: g.title, width: "lg",
     body: <DefectDraft signatureId={g.id} executionId={executionId} onDone={() => q.reload()} /> });
+  const openDetails = (g: any) => panel({ title: "Detalhes da falha", sub: (g.sample_message || g.title).split("\n")[0].slice(0, 160), width: "xl",
+    body: <GroupDetails g={g} executionId={executionId} onDefect={() => openDefect(g)} /> });
   return <div className="stack">
     <div className="inline">
       <b>{d.failures} falhas em {d.groups.length} causas</b>
@@ -67,7 +70,7 @@ export function FailureClusters({ projectId, executionId, days = 14, compact = f
       <div className="fg-a">
         {g.defect ? <a className="btn sm" href={g.defect.url || undefined} target="_blank" rel="noreferrer noopener"><Icon name="check" size={14} />Defeito {g.defect.key}</a>
           : can("defects.write") && <button className="btn sm p" onClick={() => openDefect(g)}><Icon name="plus" size={14} />Abrir defeito</button>}
-        <button className="btn sm ghost" onClick={() => openDefect(g)}><Icon name="eye" size={14} />Ver detalhes</button>
+        <button className="btn sm ghost" onClick={() => openDetails(g)}><Icon name="eye" size={14} />Ver detalhes</button>
         <span className="sub" style={{ margin: "0 0 0 auto" }}>última {fmtDate(g.last_seen_at)}</span>
       </div>
     </article>)}
@@ -77,18 +80,21 @@ export function FailureClusters({ projectId, executionId, days = 14, compact = f
 function DefectDraft({ signatureId, executionId, onDone }: { signatureId: number; executionId?: number; onDone: () => void }) {
   const { can, panel } = useApp();
   const { busy, run } = useAction();
-  const [ai, setAi] = useState(true);
+  // abre na hora com o rascunho determinístico; a IA (que pode levar minutos se for local) é opcional
+  const [ai, setAi] = useState(false);
   const dr = useCap("triage.defect_draft", { signature_id: signatureId, execution_id: executionId ?? null, use_ai: ai }, { deps: [signatureId, ai] });
   const [f, setF] = useState<{ title: string; description: string } | null>(null);
   const [link, setLink] = useState({ key: "", url: "" });
   const d = dr.data;
+  if (dr.error && !d) return <div className="msg bad">Não foi possível montar o rascunho: {dr.error.message}</div>;
   if (!d) return <div className="skel" style={{ height: 200 }} />;
   const v = f ?? { title: d.title, description: d.description };
   const done = () => { onDone(); panel(null); };
   return <div className="stack">
     <div className="inline"><Chip kind={CAT[d.category][1]}>Causa provável: {d.category_label}</Chip>
       {d.diagnosis?.probable_cause && <span className="sub" style={{ margin: 0 }}>{d.diagnosis.probable_cause}</span>}
-      <label className="inline" style={{ marginLeft: "auto", fontSize: 13 }}><input type="checkbox" checked={ai} onChange={e => setAi(e.target.checked)} />Usar a IA de diagnóstico</label></div>
+      {!ai ? <button className="btn sm" style={{ marginLeft: "auto" }} onClick={() => { setF(null); setAi(true); }}><Icon name="spark" size={14} />Melhorar com IA</button>
+        : <span className="sub" style={{ margin: "0 0 0 auto" }}>{dr.loading ? "IA analisando… (a IA local pode levar alguns minutos)" : "Rascunho com IA"}</span>}</div>
     {d.existing && <div className="msg ok">Este grupo já tem o defeito <b>{d.existing.key}</b>{d.existing.url && <> · <a href={d.existing.url} target="_blank" rel="noreferrer noopener">abrir</a></>}. As próximas ocorrências aparecem com ele.</div>}
     <label className="f">Título<input value={v.title} onChange={e => setF({ ...v, title: e.target.value })} /></label>
     <label className="f">Descrição (passos, esperado x obtido, casos afetados, evidências)<textarea rows={16} className="mono" value={v.description} onChange={e => setF({ ...v, description: e.target.value })} /></label>
@@ -147,3 +153,30 @@ function QuarantinePanel({ projectId }: { projectId: number }) {
   </div>;
 }
 
+
+// Detalhes do grupo: mensagem completa, onde e quando aparece, e as evidências de cada caso afetado (prints, vídeo, logs)
+function GroupDetails({ g, executionId, onDefect }: { g: any; executionId?: number; onDefect: () => void }) {
+  const { panel, can } = useApp();
+  const [sel, setSel] = useState<number>(g.cases[0]?.case_run_id);
+  const cur = g.cases.find((c: any) => c.case_run_id === sel);
+  return <div className="stack">
+    <div className="inline" style={{ gap: 6 }}>
+      <Chip kind={CAT[g.category][1]}>{g.category_label}</Chip>
+      <Chip kind="nt">{g.affected_cases} caso(s) · {g.occurrences_total} ocorrência(s)</Chip>
+      {g.regressions > 0 && <Chip kind="rg">{g.regressions} regressão</Chip>}
+      <span className="sub" style={{ margin: 0 }}>desde {since(g)} · última {fmtDate(g.last_seen_at)}</span>
+      <span style={{ flex: 1 }} />
+      {g.defect ? <a className="btn sm" href={g.defect.url || undefined} target="_blank" rel="noreferrer noopener">Defeito {g.defect.key}</a>
+        : can("defects.write") && <button className="btn sm p" onClick={onDefect}><Icon name="plus" size={14} />Abrir defeito</button>}
+    </div>
+    <Card title="Mensagem da falha"><pre className="mono" style={{ whiteSpace: "pre-wrap", margin: 0, fontSize: 12.5 }}>{g.sample_message || g.title}</pre>
+      {g.step_name && <div className="sub">no passo <b>{g.step_name}</b></div>}</Card>
+    <Card title="Casos afetados" actions={cur && !executionId ? <button className="btn sm ghost" onClick={() => openExecution(panel, cur.execution_id, cur.execution_code)}>Abrir a execução {cur.execution_code}</button> : undefined}>
+      <div className="fg-cases">{g.cases.map((c: any) => <button key={c.case_run_id} className={`chip ${c.case_run_id === sel ? "info" : "nt"}`}
+        style={{ border: 0, cursor: "pointer" }} aria-pressed={c.case_run_id === sel} title={c.title} onClick={() => setSel(c.case_run_id)}>
+        {c.case_code}{!executionId && ` · ${c.execution_code}`}</button>)}</div>
+      {cur && <div className="sub" style={{ marginTop: 8 }}><b>{cur.case_code}</b> {cur.title}</div>}
+    </Card>
+    {sel && <CaseEvidence key={sel} id={sel} />}
+  </div>;
+}

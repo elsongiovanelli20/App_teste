@@ -36,7 +36,9 @@ EVIDENCE_KINDS = {"screenshot", "video", "log", "har", "trace", "dom", "json", "
 # CSP da interface: só scripts do próprio servidor; estilos inline do React; imagens de evidência via blob/data.
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
        "media-src 'self' blob:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'none'; "
-       "form-action 'self'; frame-ancestors 'none'")
+       # visualizador interno: logs, Word, Excel e PDF abrem num iframe blob: com sandbox (sem frame-src o
+       # default-src bloqueava e o navegador mostrava o símbolo de "proibido")
+       "frame-src 'self' blob:; form-action 'self'; frame-ancestors 'none'")
 # HTML gerado a partir de dados de teste (relatórios, evidências): isolado em origem opaca, sem scripts
 SANDBOX_CSP = "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'"
 # Trace Viewer do Playwright: aplicação estática com service worker e iframes das capturas de DOM (mesma origem).
@@ -720,6 +722,39 @@ def create_app(*, start_background: bool = True) -> FastAPI:
         if f != d.resolve() and d.resolve() not in f.parents or not f.is_file():
             f = d / "index.html"
         return FileResponse(f, headers={"Cache-Control": "no-cache"} if f.suffix == ".html" else None)
+
+    @app.get("/api/docs/{source_id}.{fmt}")
+    async def doc_download(source_id: int, fmt: str, p: Principal = Depends(current_principal)):
+        """PDD/SDD gerado: .md (original) ou .docx (Word)."""
+        from testpilot.services.docs_gen import doc_export, markdown_to_docx
+        license_manager.ensure_active()
+        ctx = Ctx(principal=p)
+        ctx.require("projects.read")
+        path, pid, data = await doc_export(source_id)
+        ctx.require_project(int(pid))
+        name = Path(path).stem
+        if fmt == "docx":
+            return Response(markdown_to_docx(data.decode("utf-8")), media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                            headers={"Content-Disposition": f'attachment; filename="{name}.docx"'})
+        if fmt == "md":
+            return Response(data, media_type="text/markdown; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{name}.md"'})
+        raise AppError("bad_format", "Formato: md ou docx", status=400)
+
+    @app.get("/api/code/{artifact_id}.zip")
+    async def code_zip(artifact_id: int, p: Principal = Depends(current_principal)):
+        """Pacote do código gerado (para rodar fora do Provixa.IA)."""
+        from testpilot.services.codegen import artifact_zip
+        license_manager.ensure_active()
+        ctx = Ctx(principal=p)
+        ctx.require("plans.read")
+        async with connection() as conn:
+            pid = await conn.fetchval("""SELECT pl.project_id FROM code.artifacts a JOIN plan.versions v ON v.id=a.version_id
+                                         JOIN plan.plans pl ON pl.id=v.plan_id WHERE a.id=$1""", artifact_id)
+        if pid is None:
+            raise AppError("artifact_not_found", "Código não encontrado", status=404)
+        ctx.require_project(pid)
+        return Response(await artifact_zip(artifact_id), media_type="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="codigo-{artifact_id}.zip"'})
 
     @app.get("/api/executions/{code}/report.html", response_class=HTMLResponse)
     async def report(code: str, p: Principal = Depends(current_principal)):

@@ -20,9 +20,24 @@ async def run_job(job: dict) -> None:
     if kind == "ingest_source":
         from testpilot.services.knowledge import process_source
         await process_source(p["source_id"])
+        # fontes enviadas sem PDD/SDD: quando a fila de leitura do projeto esvazia, o Provixa.IA gera os dois
+        try:
+            from testpilot.db.pool import connection
+            from testpilot.services.docs_gen import ensure_docs
+            async with connection() as conn:
+                pid = await conn.fetchval("SELECT project_id FROM kb.sources WHERE id=$1", p["source_id"])
+                busy = await conn.fetchval("SELECT count(*) FROM kb.sources WHERE project_id=$1 AND status IN ('pending','processing')", pid)
+                gen = await conn.fetchval("SELECT generated FROM kb.sources WHERE id=$1", p["source_id"])
+            if pid and not busy and not gen:
+                await ensure_docs(pid)
+        except Exception:  # noqa: BLE001
+            pass
     elif kind == "generate_code":
         from testpilot.services.codegen import build_artifact
         await build_artifact(p["artifact_id"])
+    elif kind == "selftest_code":
+        from testpilot.services.automation import run_selftest
+        await run_selftest(p["artifact_id"], p.get("rows") or "1-2")
     elif kind == "verdict":
         from testpilot.services.acceptance import ai_verdict
         await ai_verdict(p["case_run_id"])
@@ -62,7 +77,7 @@ async def run_job(job: dict) -> None:
             from testpilot.services.docs_gen import ensure_docs
             async with connection() as conn:
                 pid = await conn.fetchval("SELECT project_id FROM kb.git_repos WHERE id=$1", p["repo_id"])
-            if pid:
+            if pid and not busy and not gen:
                 await ensure_docs(pid)
         except Exception:  # noqa: BLE001
             log.exception("geração automática de PDD/SDD falhou")
@@ -159,25 +174,70 @@ async def _notify_execution(execution_id: int) -> None:
                        severity="bad" if bad else "ok", facts=facts, path=f"execucoes/{execution_id}")
 
 
+# trabalhos longos de IA/navegador: no máximo HEAVY_MAX ao mesmo tempo, para a leitura de fontes e o resto não ficarem parados
+HEAVY_KINDS = ("generate_docs", "code_review", "selftest_code")
+
+
 async def worker_loop(stop: asyncio.Event, concurrency: int = 4) -> None:
-    sem = asyncio.Semaphore(concurrency)
+    heavy_max = max(1, concurrency // 2)
+    running = {"all": 0, "heavy": 0}
+    try:
+        n = await queue.release_own(WORKER_ID)
+        if n:
+            log.info("worker: %d trabalho(s) órfão(s) do processo anterior voltaram para a fila", n)
+    except Exception:  # noqa: BLE001
+        log.exception("worker: falha ao retomar trabalhos órfãos")
+
+    async def keep_alive(job_id: int, done: asyncio.Event):
+        # trabalho longo (autoteste do pacote, IA local lenta): renova a reserva para não ser retomado em dobro
+        while not done.is_set():
+            try:
+                await asyncio.wait_for(done.wait(), timeout=60)
+            except asyncio.TimeoutError:
+                try:
+                    await queue.extend(job_id, WORKER_ID, lease_seconds=300)
+                except Exception:  # noqa: BLE001
+                    pass
 
     async def handle(job):
-        async with sem:
+        heavy = job["kind"] in HEAVY_KINDS
+        try:
+            done = asyncio.Event()
+            ka = asyncio.create_task(keep_alive(job["id"], done))
             try:
                 await run_job(job)
                 await queue.complete(job["id"], ok=True)
             except Exception as e:  # noqa: BLE001
                 log.error("Trabalho %s falhou: %s", job["id"], e)
                 await queue.complete(job["id"], ok=False, error=f"{e}\n{traceback.format_exc()[-1500:]}")
+            finally:
+                done.set()
+                ka.cancel()
+        finally:
+            running["all"] -= 1
+            if heavy:
+                running["heavy"] -= 1
 
     while not stop.is_set():
         try:
             if license_manager.status != "active":
                 await asyncio.sleep(5)
                 continue
-            jobs = await queue.lease(target="server", worker=WORKER_ID, limit=concurrency, lease_seconds=300, project_caps=False)
+            # só reserva o que cabe agora: trabalho reservado e parado esperando vaga perderia a reserva e rodaria em dobro
+            free = concurrency - running["all"]
+            jobs = []
+            if free > 0:
+                if running["heavy"] < heavy_max:
+                    jobs = await queue.lease(target="server", worker=WORKER_ID, limit=min(free, heavy_max - running["heavy"]),
+                                             lease_seconds=300, project_caps=False, kinds=list(HEAVY_KINDS))
+                left = free - len(jobs)
+                if left > 0:
+                    jobs += await queue.lease(target="server", worker=WORKER_ID, limit=left, lease_seconds=300, project_caps=False,
+                                              exclude_kinds=list(HEAVY_KINDS))
             for j in jobs:
+                running["all"] += 1
+                if j["kind"] in HEAVY_KINDS:
+                    running["heavy"] += 1
                 asyncio.create_task(handle(j))
             if not jobs:
                 await asyncio.wait_for(stop.wait(), timeout=1.0)

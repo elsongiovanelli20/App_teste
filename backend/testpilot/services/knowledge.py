@@ -43,9 +43,16 @@ async def add_source_bytes(ctx: Ctx, project_id: int, filename: str, data: bytes
         license_manager.ensure_module(MODULE_BY_KIND[kind])
     path, digest = await _store(project_id, filename, data)
     async with transaction() as conn:
-        existing = await conn.fetchval("SELECT id FROM kb.sources WHERE project_id=$1 AND sha256=$2", project_id, digest)
-        if existing:
-            return {"id": existing, "duplicate": True}
+        ex = await conn.fetchrow("SELECT id, status FROM kb.sources WHERE project_id=$1 AND sha256=$2", project_id, digest)
+        if ex:
+            active = await conn.fetchval("""SELECT EXISTS (SELECT 1 FROM run.jobs WHERE kind='ingest_source' AND status IN ('ready','leased')
+                                             AND (payload->>'source_id')::bigint=$1)""", ex["id"])
+            if ex["status"] == "error" or (ex["status"] in ("pending", "processing") and not active):
+                # mesma fonte enviada de novo depois de uma leitura que não terminou: lê outra vez
+                await conn.execute("UPDATE kb.sources SET status='pending', error=NULL, progress=0 WHERE id=$1", ex["id"])
+                await queue.enqueue(conn, kind="ingest_source", payload={"source_id": ex["id"]}, project_id=project_id, priority=60)
+                return {"id": ex["id"], "duplicate": True, "status": "pending", "reprocessing": True}
+            return {"id": ex["id"], "duplicate": True, "status": ex["status"]}
         sid = await conn.fetchval(
             """INSERT INTO kb.sources (project_id, kind, title, file_path, sha256, size_bytes, confidential, created_by)
                VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id""",
@@ -115,7 +122,7 @@ async def knowledge_search(ctx: Ctx, project_id: int, query: str, limit: int = 1
 
 
 @capability("git.connect", module="code_analysis", permission="sources.write", mutates=True)
-async def git_connect(ctx: Ctx, project_id: int, url: str, branch: str = "develop", auth_ref: str | None = None,
+async def git_connect(ctx: Ctx, project_id: int, url: str, branch: str = "", auth_ref: str | None = None,
                       include_paths: list[str] | None = None) -> dict:
     """Conecta um repositório Git (somente leitura) e agenda a análise do código-fonte."""
     from testpilot.services.repo_analysis import validate_branch, validate_repo_url
@@ -138,6 +145,29 @@ async def git_connect(ctx: Ctx, project_id: int, url: str, branch: str = "develo
                RETURNING id""", project_id, url, branch, sid, include_paths or [])
         await queue.enqueue(conn, kind="analyze_repo", payload={"repo_id": rid}, project_id=project_id)
     return {"repo_id": rid}
+
+
+@capability("git.test", module="code_analysis", permission="sources.write")
+async def git_test(ctx: Ctx, url: str, auth_ref: str | None = None) -> dict:
+    """Testa o acesso ao repositório (sem clonar): responde se conecta, o branch padrão e os branches."""
+    import asyncio
+    from testpilot.services.admin import secret_value
+    from testpilot.services.repo_analysis import GitError, remote_info, validate_repo_url
+    url = validate_repo_url(url)
+    token = None
+    if auth_ref:
+        async with connection() as conn:
+            sec = await conn.fetchrow("SELECT id, kind FROM sec.secrets WHERE ref=$1", auth_ref)
+            if not sec:
+                raise AppError("secret_not_found", "Referência do cofre não encontrada")
+            if sec["kind"] != "git" and not ctx.principal.can("settings.manage"):
+                raise AppError("secret_kind", "Use um segredo do tipo 'git'", status=403)
+            token = await secret_value(conn, sec["id"])
+    try:
+        info = await asyncio.to_thread(remote_info, url, token)
+    except GitError as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, **info}
 
 
 @capability("git.analysis", module="code_analysis", permission="projects.read")

@@ -68,7 +68,8 @@ def test_capture_step_parses_and_generates():
     assert heuristic.parse_step("capturar identificador")["kind"] == "capture"
     code = render_case({"code": "M-1", "title": "t", "steps": [{"ord": 1, "action": "capturar identificador"},
                                                                 {"ord": 2, "action": 'capturar protocolo "Protocolo"'}]}, "p", "v1")
-    assert "tp.capture_id()" in code and 'tp.capture_id("Protocolo")' in code
+    assert 'tp.capture_id(None, name="identificador", required=False)' in code
+    assert 'tp.capture_id("Protocolo", name="protocolo", required=False)' in code
 
 
 def test_preview_office_and_text(tmp_path):

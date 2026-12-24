@@ -92,7 +92,7 @@ async def test_exact_cache_hit_saves_call(db, monkeypatch):
     from testpilot.db.pool import connection
     calls = []
 
-    async def fake_call(vendor, base, key, model, system, prompt):
+    async def fake_call(vendor, base, key, model, system, prompt, **kw):
         calls.append(prompt)
         return providers.AIResult(text="resposta", provider="x", model=model, tokens_in=100, tokens_out=20)
     monkeypatch.setattr(providers, "_call", fake_call)

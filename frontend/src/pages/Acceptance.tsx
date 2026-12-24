@@ -6,7 +6,8 @@ export function VerdictsPage({ executionId }: { executionId: number | null }) {
   const { projectId, can } = useApp();
   const { busy, run } = useAction();
   const ex = useCap<any[]>("executions.list", { project_id: projectId, limit: 30 }, { deps: [projectId] });
-  const eid = executionId ?? ex.data?.[0]?.id ?? null;
+  // sem escolha: a última execução concluída (uma interrompida não tem parecer)
+  const eid = executionId ?? (ex.data ?? []).find(e => !["queued", "running", "aborted"].includes(e.status))?.id ?? ex.data?.[0]?.id ?? null;
   const v = useCap(eid ? "verdicts.list" : null, { execution_id: eid }, { poll: 4000, deps: [eid] });
   const [sel, setSel] = useState<string | null>(null);
   const [reason, setReason] = useState("");
@@ -63,27 +64,50 @@ export function GatesPage() {
   const { run } = useAction();
   const g = useCap<any[]>(has("quality_gate") ? "gates.list" : null, { project_id: projectId }, { poll: 8000, deps: [projectId] });
   const [sel, setSel] = useState<any>(null);
+  const ex = useCap<any[]>("executions.list", { project_id: projectId, limit: 30 }, { deps: [projectId] });
+  const done = (ex.data ?? []).filter(e => !["queued", "running", "aborted"].includes(e.status));
+  const [form, setForm] = useState<{ execution_id: string; ref_kind: string; ref_key: string }>({ execution_id: "", ref_kind: "release", ref_key: "" });
+  const evalNow = async () => {
+    const e = done.find(x => String(x.id) === (form.execution_id || String(done[0]?.id)));
+    if (!e) return;
+    const r = await run(() => api.cap("gates.evaluate", { project_id: e.project_id ?? projectId, ref_kind: form.ref_kind,
+      ref_key: form.ref_key || e.build_label || e.code, execution_id: e.id }), "Entrega avaliada");
+    if (r) { await g.reload(); setSel(null); }
+  };
   if (!has("quality_gate")) return <Page title="Validação de entrega"><div className="msg warn">Módulo “Validação de entrega” não liberado na licença.</div></Page>;
   const cur = sel ?? g.data?.[0];
   const crit = (cur?.criteria ?? []).filter((c: any) => c.code !== "ac_detail" && c.code !== "override");
   const acs = (cur?.criteria ?? []).find((c: any) => c.code === "ac_detail")?.items ?? [];
   return <Page kicker="Gate de qualidade" title="Validação de entrega" sub="PR, história, release ou versão de processo: o app responde se a entrega funciona e está aceitável — e por quê.">
+    <Card title="Avaliar uma entrega">
+      <div className="grid g4" style={{ alignItems: "end" }}>
+        <label className="f">Execução que valida a entrega<select value={form.execution_id || String(done[0]?.id ?? "")} onChange={e => setForm({ ...form, execution_id: e.target.value })}>
+          {done.map(e => <option key={e.id} value={e.id}>{e.code} · {planLabel(e.plan, e.version)} · {e.status}{e.build_label ? ` · ${e.build_label}` : ""}</option>)}</select></label>
+        <label className="f">Tipo de entrega<select value={form.ref_kind} onChange={e => setForm({ ...form, ref_kind: e.target.value })}>
+          <option value="release">Release / versão do app</option><option value="story">História (critérios de aceite)</option>
+          <option value="pull_request">Pull request</option><option value="bpm_version">Versão do processo BPM</option></select></label>
+        <label className="f">Referência (versão, nº da história ou do PR)<input value={form.ref_key} onChange={e => setForm({ ...form, ref_key: e.target.value })}
+          placeholder={done.find(x => String(x.id) === form.execution_id)?.build_label || done[0]?.build_label || "ex.: 4.2.18"} /></label>
+        <button className="btn p" disabled={!done.length} onClick={evalNow}>Avaliar entrega</button>
+      </div>
+      {!done.length && <div className="sub">Rode uma execução do plano primeiro; a entrega é julgada pelo resultado dela.</div>}
+    </Card>
     <div className="row">
       <Card title="Entregas avaliadas" style={{ flex: "1 1 320px" }}>
         <div className="tree">{(g.data ?? []).map(x => <div key={x.id} className={cur?.id === x.id ? "on" : ""} onClick={() => setSel(x)}>
           <span>{x.ref_kind === "pull_request" ? `PR #${x.ref_key}` : x.ref_kind === "story" ? `História ${x.ref_key}` : `${x.ref_kind} ${x.ref_key}`}<br /><span className="sub mono">{x.execution_code} · {fmtDate(x.created_at)}</span></span>
           <Status s={x.verdict} /></div>)}
-          {!g.data?.length && <span className="sub">Nenhuma entrega avaliada. Webhooks de PR avaliam automaticamente; também dá para avaliar pela tela da execução.</span>}</div>
+          {!g.data?.length && <span className="sub">Nenhuma entrega avaliada ainda. Use “Avaliar uma entrega” acima; webhooks de PR também avaliam automaticamente.</span>}</div>
       </Card>
       {cur && <div className="stack" style={{ flex: "3 1 560px" }}>
         <div className={`msg ${cur.verdict === "acceptable" || cur.verdict === "acceptable_with_caveat" ? "ok" : cur.verdict === "pending" ? "warn" : "bad"}`} style={{ fontSize: 15 }}>
           <b>{cur.verdict === "acceptable" ? "Aceitável" : cur.verdict === "acceptable_with_caveat" ? "Aceito com ressalva" : cur.verdict === "pending" ? "Pendente de revisão" : "Ainda não aceitável"}</b>
           {" · "}{crit.filter((c: any) => c.status === "blocking").length} critério(s) bloqueante(s)</div>
         <div className="grid g5">{crit.map((c: any) => <div key={c.code} className="card pad"><Status s={c.status} /><div style={{ fontWeight: 600, marginTop: 6 }}>{c.label}</div><div className="sub">{c.detail || "—"}</div></div>)}</div>
-        <Card title="Critérios de aceite">
+        <Card title="Critérios e requisitos">
           <table><thead><tr><th>Critério</th><th>Testes</th><th>Resultado</th></tr></thead><tbody>
             {acs.map((a: any) => <tr key={a.code}><td><b>{a.code}</b> {a.text}</td><td className="mono">{a.cases.join(", ") || "—"}</td><td><Status s={a.status} /></td></tr>)}
-            {!acs.length && <tr><td colSpan={3} className="sub">Sem critérios de aceite vinculados (envie a história com AC-1, AC-2…).</td></tr>}</tbody></table>
+            {!acs.length && <tr><td colSpan={3} className="sub">Sem critérios nem requisitos vinculados aos casos desta execução.</td></tr>}</tbody></table>
         </Card>
         {can("gates.override") && cur.verdict !== "acceptable" && <button className="btn" style={{ alignSelf: "flex-start" }} onClick={async () => {
           const reason = await askText({ title: "Aprovar com ressalva", label: "Motivo (fica registrado na auditoria)", multiline: true, ok: "Aprovar com ressalva" }); if (reason) { await run(() => api.cap("gates.override", { gate_id: cur.id, reason }), "Aprovado com ressalva"); g.reload(); setSel(null); }

@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { api, fmtDate, fmtDur, planLabel } from "../api";
 import { LineChart } from "../charts";
-import { Card, Chip, Icon, InPanel, Kpi, Loading, Page, Status, Tabs, appTypeLabel, projColor, useAction, useApp, useCap } from "../ui";
+import { Card, Chip, Icon, InPanel, Kpi, Loading, Page, Status, Tabs, appTypeLabel, projColor, useAction, useApp, useCap, openRoute } from "../ui";
 import { Clarify, EditProject, EnvCard, GitContent, MappingPage, NewProject, Sources } from "./Knowledge";
 import { GeneratePlan, PlansPage } from "./Plans";
 import { ComplianceView } from "./Run";
@@ -242,7 +242,7 @@ function ProjectExecutions({ projectId }: { projectId: number }) {
   const ex = useCap<any[]>("executions.list", { project_id: projectId, limit: 100 }, { poll: 8000 });
   if (!ex.data) return <Loading />;
   return <Card><div className="tablewrap"><table className="click"><thead><tr><th>Execução</th><th>Plano</th><th>Preenchimento</th><th>Resultado</th><th>Efetividade</th><th>Duração</th><th>Início</th></tr></thead><tbody>
-    {ex.data.map(e => <tr key={e.id} onClick={() => { location.hash = `#/execucoes/${e.id}`; }} tabIndex={0} onKeyDown={ev => ev.key === "Enter" && (location.hash = `#/execucoes/${e.id}`)}>
+    {ex.data.map(e => <tr key={e.id} onClick={() => openRoute(`#/execucoes/${e.id}`, `Execução ${e.code}`)} tabIndex={0} onKeyDown={ev => ev.key === "Enter" && openRoute(`#/execucoes/${e.id}`, `Execução ${e.code}`)}>
       <td><b className="mono">{e.code}</b>{e.build_label && <div className="sub">build {e.build_label}</div>}</td><td>{planLabel(e.plan, e.version)}</td>
       <td>{e.input_mode === "human" ? "usuário real" : "direto"}</td>
       <td><Status s={e.status} label={e.summary?.total ? `${e.summary.passed}/${e.summary.total}${e.summary.regression ? ` · ${e.summary.regression} regr.` : ""}` : undefined} /></td>
@@ -297,6 +297,30 @@ function BrowserCard({ projectId, browser, reload }: { projectId: number; browse
         <option value="nao">Nunca (navegador de teste isolado)</option></select></label>
       <div className="sub" style={{ margin: 0 }}>Um caso também pode pedir isso sozinho com a linha <span className="mono">- navegador: anônimo</span> no plano.
         Na hora de executar dá para escolher outro navegador só para aquela execução.</div>
+      <Controls projectId={projectId} browser={browser} reload={reload} />
     </div>
   </Card>;
+}
+
+
+/** Repetibilidade: relógio e Math.random controlados, fuso e tela. Vazio = navegador real. */
+function Controls({ projectId, browser, reload }: { projectId: number; browser: any; reload: () => void }) {
+  const { busy, run } = useAction();
+  const [v, setV] = useState({ clock: browser?.clock || "", random_seed: browser?.random_seed ?? "", timezone: browser?.timezone || "", viewport: browser?.viewport || "" });
+  const save = async () => {
+    await run(() => api.cap("projects.set_controls", { project_id: projectId, clock: v.clock || null,
+      random_seed: v.random_seed === "" ? null : Number(v.random_seed), timezone: v.timezone || null, viewport: v.viewport || null }), "Controles salvos — valem na próxima execução");
+    reload();
+  };
+  return <details style={{ marginTop: 6 }}><summary className="sub" style={{ cursor: "pointer" }}>Repetibilidade (relógio, aleatoriedade, fuso, tela){(browser?.clock || browser?.random_seed != null) ? " · ativa" : ""}</summary>
+    <div className="stack" style={{ marginTop: 8 }}>
+      <p className="sub" style={{ margin: 0 }}>Para apps que mostram a data de hoje, calculam prazos ou sorteiam valores: fixar o relógio e a semente faz a mesma execução dar o mesmo resultado.</p>
+      <div className="grid g2">
+        <label className="f">Relógio do navegador<input placeholder="2026-01-15T10:00:00-03:00" value={v.clock} onChange={e => setV({ ...v, clock: e.target.value })} /></label>
+        <label className="f">Semente do Math.random<input type="number" placeholder="vazio = aleatório real" value={v.random_seed} onChange={e => setV({ ...v, random_seed: e.target.value })} /></label>
+        <label className="f">Fuso<input placeholder="America/Sao_Paulo" value={v.timezone} onChange={e => setV({ ...v, timezone: e.target.value })} /></label>
+        <label className="f">Tela<input placeholder="1366x768 · 390x844 (celular)" value={v.viewport} onChange={e => setV({ ...v, viewport: e.target.value })} /></label>
+      </div>
+      <div><button className="btn sm p" disabled={busy} onClick={save}>Salvar controles</button></div>
+    </div></details>;
 }

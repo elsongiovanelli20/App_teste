@@ -22,13 +22,22 @@ JS = """() => {
   const focusable = [...document.querySelectorAll('a[href],button,input:not([type=hidden]),select,textarea,[tabindex]')]
     .filter(e => !e.disabled && e.tabIndex >= 0 && e.offsetParent !== null)
     .sort((a, b) => (a.tabIndex || 1e6) - (b.tabIndex || 1e6));
+  // texto de ajuda do campo (descrição/dica/exemplos que o próprio app mostra): vira fonte de valores válidos da massa
+  const hint = el => { const parts = [];
+    (el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean).forEach(id => { const d = document.getElementById(id); if (d) parts.push(d.innerText); });
+    const box = el.closest('mat-form-field,.form-group,.field,.form-field,label,div');
+    if (box) box.querySelectorAll('mat-hint,small,.hint,.help,.helper,.form-text,.description,[class*="hint"],[class*="help"],[class*="desc"]')
+      .forEach(h => { if (h !== el && h.innerText) parts.push(h.innerText); });
+    return [...new Set(parts.map(t => t.trim()).filter(Boolean))].join(' | ').slice(0, 400) || null; };
   const out = []; let idx = 0;
   const push = (el, kind, label) => { const r = el.getBoundingClientRect(); if (!r.width || !r.height) return;
     el.setAttribute('data-tp-idx', String(idx));
     out.push({idx: idx++, kind, label, name: el.name || null, type: el.type || null, testid: el.dataset.testid || null, id: el.id || null,
       aria: !!el.getAttribute('aria-label'), css: css(el), xpath: xp(el), tab_index: focusable.indexOf(el) + 1 || null,
       bbox: {x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height)},
-      options: el.tagName === 'SELECT' ? [...el.options].map(o => o.text).slice(0, 20) : null}); };
+      options: el.tagName === 'SELECT' ? [...el.options].map(o => o.text).slice(0, 20) : null,
+      placeholder: el.getAttribute && el.getAttribute('placeholder') || null,
+      hint: (kind === 'input' || kind === 'select') ? hint(el) : null}); };
   document.querySelectorAll('input:not([type=hidden]),select,textarea').forEach(el => push(el, el.tagName === 'SELECT' ? 'select' : 'input', lab(el)));
   document.querySelectorAll('button,[role=button],input[type=submit]').forEach(el => push(el, 'button', (el.innerText || el.value || el.getAttribute('aria-label') || '').trim()));
   const links = [...document.querySelectorAll('a[href]')];

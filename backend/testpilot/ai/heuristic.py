@@ -20,7 +20,12 @@ Também define a pequena linguagem de passos que o gerador de código transforma
   testar xss em "<campo>" · verificar sem xss · testar acesso sem login "<rota>"
   testar upload proibido "<arquivo>" em "<campo>"   (sondagens ativas: só com segurança ativa no ambiente)
 
-Diretivas do caso (linhas "- chave: valor"): esperado, modo (script|agent|hybrid), rastreia, tipo, prioridade.
+  capturar protocolo ["<seletor ou texto ao lado>"]   (o valor vira {{protocolo}} nos passos seguintes)
+
+Diretivas do caso (linhas "- chave: valor"): esperado, modo (script|agent|hybrid), rastreia, tipo, prioridade,
+  massa: 10 (planilha de casos simulados; "tipo: ponta a ponta" já usa 10), depende de: CT-004,
+  javascript: registrar (erro de JS vira defeito e o fluxo segue), verificações: continuar (verificação reprovada
+  é registrada e o fluxo segue; ações interrompem), navegador: anônimo.
 """
 from __future__ import annotations
 
@@ -209,6 +214,23 @@ def structure_plan(plan_text: str, requirements: list[dict]) -> dict:
                 v = _norm(body.split(":", 1)[1])
                 current_case.test_data["navegador"] = "private" if PRIVATE_WORDS.search(v) else "isolated"
                 continue
+            if low.startswith(("massa:", "dados:", "planilha:")):
+                # teste orientado a dados: a planilha de massa tem N linhas (padrão 10); os valores literais dos passos
+                # viram colunas e a 1ª linha é exatamente o que o plano escreveu
+                v = body.split(":", 1)[1].strip().lower()
+                mnum = re.search(r"\d+", v)
+                current_case.test_data["planilha"] = max(1, min(50, int(mnum.group()))) if mnum else 10
+                continue
+            if low.startswith(("depende de:", "depende:", "pré-requisito:", "pre-requisito:", "requer caso:")):
+                current_case.test_data["depende_de"] = [c.strip().upper() for c in re.split(r"[,;]", body.split(":", 1)[1]) if c.strip()]
+                continue
+            if low.startswith(("verificações:", "verificacoes:", "verificação:", "verificacao:", "falhas de verificação:")):
+                current_case.test_data["verificacoes"] = "continuar" if re.search(r"contin|segu|registr|suave", low) else "interromper"
+                continue
+            if low.startswith(("javascript:", "erros de javascript:", "erro de javascript:")):
+                # "registrar": a exceção JS vira defeito registrado e o fluxo segue (o caso é reprovado no fim mesmo assim)
+                current_case.test_data["js"] = "registrar" if re.search(r"registr|tolera|continu|segu", low) else "interromper"
+                continue
             if low.startswith("rastreia:"):
                 current_case.requirement_codes += [c.strip().upper() for c in body.split(":", 1)[1].split(",")]
                 continue
@@ -245,6 +267,8 @@ def structure_plan(plan_text: str, requirements: list[dict]) -> dict:
                 if any(st["parsed"] and st["parsed"]["kind"] == "api" for st in c.steps):
                     kinds.add("api")
             c.kinds = sorted(kinds)
+            if "e2e" in kinds and "planilha" not in c.test_data and c.steps:
+                c.test_data["planilha"] = 10    # ponta a ponta sempre roda com a planilha de 10 casos simulados
             c.priority = c.explicit_priority or ("high" if kinds & {"negative", "smoke", "security"} else "medium")
             if c.steps and any(st["parsed"] is None for st in c.steps) and c.exec_mode == "script":
                 c.exec_mode = "hybrid"   # passos livres: o script roda o que entende e o agente cobre o resto
@@ -308,3 +332,45 @@ def reanalyze(case: dict, user_decision: str, user_reason: str) -> dict:
     return {"agree": True, "decision": user_decision,
             "rationale": f"Reanalisado com o critério do usuário: {user_reason}. O teste anterior não verificava este ponto.",
             "rule": user_reason, "adjustments": adjustments}
+
+
+# etapa interna de um fluxo (passo 2+, revisão, confirmação, pagamento...): abrir direto pula o que a cria
+DEEP_STATE = re.compile(r"(passo|step|etapa)[-_ ]?0*([2-9]|\d{2,})|revis|confirma|sucesso|checkout|pagamento|finaliz|protocolo-gerado|upload-doc", re.I)
+
+
+def lint_plan(structured: dict, known_reqs: set[str]) -> list[dict]:
+    """Avisos de qualidade do plano (não bloqueiam): o que pode fazer o teste não representar o uso real."""
+    out: list[dict] = []
+    codes = {c["code"] for s in structured.get("suites", []) for c in s.get("cases", [])}
+    for s in structured.get("suites", []):
+        for c in s.get("cases", []):
+            steps = c.get("steps") or []
+            first = next((st for st in steps if st.get("parsed")), None)
+            if first and first["parsed"]["kind"] == "open":
+                path = first["parsed"]["args"][0] or ""
+                frag = path.split("#", 1)[1] if "#" in path else path.rsplit("/", 1)[-1]
+                if DEEP_STATE.search(frag) and not (c.get("test_data") or {}).get("depende_de"):
+                    out.append({"case": c["code"], "kind": "url_direta",
+                                "message": f"{c['code']} começa direto em {path}: as etapas anteriores não aconteceram, então o estado "
+                                           "que o app espera (dados das telas anteriores) não existe — o resultado pode não representar "
+                                           "o fluxo real. Inclua as etapas anteriores ou indique 'depende de: CT-…'."})
+            cited = list(dict.fromkeys([*(c.get("requirement_codes") or []),
+                                        *[x.upper() for x in re.findall(r"\b(?:REQ|RN|AC|RF)-\d+\b", c.get("title") or "", re.I)]]))
+            for r in cited:
+                if known_reqs and r not in known_reqs:
+                    out.append({"case": c["code"], "kind": "regra_sem_fonte",
+                                "message": f"{c['code']} cita {r}, que não aparece em nenhuma fonte: confirme a regra ou corrija o código."})
+            for d in (c.get("test_data") or {}).get("depende_de") or []:
+                if d not in codes:
+                    out.append({"case": c["code"], "kind": "dependencia",
+                                "message": f"{c['code']} depende de {d}, que não existe no plano: o caso ficará bloqueado."})
+            captured = False
+            for st in steps:
+                p = st.get("parsed")
+                if p and p["kind"] == "capture":
+                    captured = True
+                elif re.search(r"\{\{\s*(protocolo|identificador|numero)\s*\}\}", st.get("action") or "") and not captured:
+                    out.append({"case": c["code"], "kind": "variavel_sem_captura",
+                                "message": f"{c['code']} usa o protocolo capturado antes de um passo 'capturar protocolo': inclua a captura antes."})
+                    break
+    return out

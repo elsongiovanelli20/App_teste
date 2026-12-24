@@ -194,6 +194,17 @@ New-Shortcut "$menu\Desinstalar o Provixa.IA.lnk" $ps "-NoProfile -ExecutionPoli
 New-Shortcut (Join-Path ([Environment]::GetFolderPath("Desktop")) "Provixa.IA.lnk") $ps "$startArgs -Open" $Install $ico
 $startup = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Startup\Provixa.IA.lnk"
 if ($NoStartup) { Remove-Item $startup -ErrorAction SilentlyContinue } else { New-Shortcut $startup $ps $startArgs $Install $ico }
+# vigia: tarefa do próprio usuário (sem administrador) que, ao entrar e a cada 5 min, garante banco, servidor e runner
+# no ar — agendamentos não dependem de alguém abrir o app; se algo cair, volta sozinho. start-user.ps1 é idempotente.
+$taskName = "Provixa.IA - manter no ar ($env:USERNAME)"
+schtasks /Delete /TN $taskName /F 2>$null | Out-Null
+if (-not $NoStartup) {
+    # conhost --headless: roda sem piscar janela a cada 5 min
+    $tr = "conhost.exe --headless `"$ps`" $startArgs"
+    schtasks /Create /TN $taskName /SC MINUTE /MO 5 /TR $tr /F /RL LIMITED 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) { Write-Ok "Vigia ativo: verifica a cada 5 min se o Provixa.IA está no ar" }
+    else { Write-Warn2 "Não foi possível criar o vigia (o início automático pelo atalho continua valendo)" }
+}
 $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ProvixaIA-Usuario"
 New-Item -Path $key -Force | Out-Null
 $ver = (Select-String -Path "$Install\app\backend\testpilot\app.py" -Pattern '^VERSION = "(.+)"').Matches[0].Groups[1].Value

@@ -188,18 +188,43 @@ class TP:
         self.dialogs: list[dict] = []
         self._dialog_policy: tuple[bool, str | None] | None = None
         self.input_mode = "human" if os.environ.get("TP_INPUT_MODE", "fast").lower() in ("human", "usuario", "real") else "fast"
+        self.vars: dict[str, str] = {}      # valores capturados na tela durante o caso ({{protocolo}})
+        self.data: dict[str, Any] = {}      # linha da planilha de massa ({{coluna}})
+        self.row: int | None = None
+        self.step_offset = 0
+        self.soft_js = False                # "- javascript: registrar" no plano
+        self.soft_checks = False            # "- verificações: continuar" no plano
+        self.soft_failures: list[str] = []
 
     def _val(self, value: str) -> str:
-        """Troca {{usuario}}/{{senha}} pelo valor do cofre. Placeholder sem valor configurado é erro claro."""
+        """Troca {{usuario}}/{{senha}} pelo valor do cofre, {{protocolo}} (e outros) pelo que foi capturado na tela
+        e {{coluna}} pela linha da planilha de massa. Placeholder sem valor é erro claro (nunca vira texto literal)."""
         def rep(m):
             k = m.group(1).strip().lower()
-            if k not in self.credentials:
-                return m.group(0)
-            if not self.credentials[k]:
-                raise StepFailed(f"O passo usa {{{{{k}}}}}, mas o ambiente não tem credencial no cofre "
-                                 "(Projeto → Ambientes → Credencial de acesso)")
-            return self.credentials[k]
-        return re.sub(r"\{\{\s*([a-zA-Z_]+)\s*\}\}", rep, value) if isinstance(value, str) else value
+            if k in self.credentials:
+                if not self.credentials[k]:
+                    raise StepFailed(f"O passo usa {{{{{k}}}}}, mas o ambiente não tem credencial no cofre "
+                                     "(Projeto → Ambientes → Credencial de acesso)")
+                return self.credentials[k]
+            if k in self.vars:
+                return str(self.vars[k])
+            if k in self.data:
+                return "" if self.data[k] is None else str(self.data[k])
+            if self.data or self.vars or k in ("protocolo", "identificador", "numero"):
+                raise StepFailed(f"O passo usa {{{{{k}}}}}, mas não há coluna \"{k}\" na planilha da massa nem valor capturado "
+                                 "antes (capturar protocolo)")
+            return m.group(0)
+        return re.sub(r"\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}", rep, value) if isinstance(value, str) else value
+
+    def use_data(self, row: dict, n_steps: int = 0) -> None:
+        """Linha da planilha de massa deste teste: {{coluna}} nos passos usa estes valores; os passos são numerados
+        por linha (linha 3 de 40 passos começa no passo 81) e a massa usada fica na evidência (massa.json)."""
+        self.row = int(row.get("_linha") or 1)
+        self.data = {str(k).strip().lower(): v for k, v in row.items() if not str(k).startswith("_")}
+        self.step_offset = (self.row - 1) * int(n_steps or 0)
+        self.rec.data_row = {"linha": self.row, "dados": {k: v for k, v in self.data.items()
+                                                          if not any(w in k for w in ("senha", "password", "token"))}}
+        self.rec.note(f"Massa: linha {self.row:02d} da planilha")
 
     # ---------- eventos ----------
     def emit(self, **ev: Any) -> None:
@@ -209,7 +234,9 @@ class TP:
             f.write(json.dumps(ev, ensure_ascii=False, default=str) + "\n")
 
     @contextmanager
-    def step(self, n: int, name: str):
+    def step(self, n: int, name: str, check: bool = False):
+        if self.row:
+            n, name = n + self.step_offset, f"Linha {self.row:02d} · {name}"
         self._locator_used = None
         self.rec.step_begin(n, name)
         t0 = time.perf_counter()
@@ -221,10 +248,23 @@ class TP:
             if self.page and os.environ.get("TP_FAIL_ON_PAGEERROR", "1") != "0":
                 self.page.wait_for_timeout(150)
                 if len(self._pageerrors) > err0:
-                    raise StepFailed(f"Exceção JavaScript não tratada na página durante o passo: {self._pageerrors[err0][:300]}")
+                    msg_js = f"Exceção JavaScript não tratada na página durante o passo: {self._pageerrors[err0][:300]}"
+                    if not self.soft_js:
+                        raise StepFailed(msg_js)
+                    # plano pediu "javascript: registrar": o defeito fica registrado, o fluxo continua para mostrar
+                    # até onde o app vai — e o caso é reprovado no fim (tp.finish), nunca passa com erro de JS
+                    self.soft_failures.append(f"passo {n}: {msg_js}")
+                    self.emit(type="log", level=40, message=f"Defeito registrado (o teste segue): {msg_js}")
         except AgentRequired:
             status, msg = "skipped", "Passo em linguagem natural: requer agente (modo híbrido)"
             raise
+        except StepFailed as e:
+            status, msg = "failed", str(e)[:1500]
+            if not (check and self.soft_checks):
+                raise
+            # plano pediu "verificações: continuar": a verificação reprovada fica registrada e o fluxo segue
+            # (ações continuam interrompendo); o caso é reprovado no fim por tp.finish()
+            self.soft_failures.append(f"passo {n}: {msg[:300]}")
         except Exception as e:  # noqa: BLE001
             status, msg = "failed", str(e)[:1500]
             raise
@@ -374,6 +414,10 @@ class TP:
             self.emit(type="case_quality", quality=self.rec.quality())
             try:
                 video = self.page.video.path() if self.video and self.page.video else None
+                # página que nunca saiu do about:blank (ex.: caso só com sondagem sem login): vídeo em branco não é evidência
+                if video and (self.page.url or "about:blank") == "about:blank":
+                    self._blank_video = video
+                    video = None
             except Exception:  # noqa: BLE001
                 video = None
         try:
@@ -391,6 +435,12 @@ class TP:
                 self._http.close()
             if video and Path(video).exists():   # o vídeo só fica completo depois que o contexto fecha
                 self.emit(type="evidence_file", kind="video", path=str(video))
+            blank = getattr(self, "_blank_video", None)
+            if blank:
+                try:
+                    Path(blank).unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def _url(self, path: str) -> str:
         return path if re.match(r"^https?://", path) else f"{self.base_url}/{path.lstrip('/')}"
@@ -427,6 +477,7 @@ class TP:
         return None
 
     def open(self, path: str) -> None:
+        path = self._val(path)
         if self.desktop:
             self._locator_used = "app"
             return
@@ -468,10 +519,20 @@ class TP:
             yield "aria", pg.get_by_label(label, exact=True)
             yield "aria", pg.get_by_placeholder(label, exact=True)
             yield "css", pg.locator(f"[name='{_slug(label)}']")
+            # <label>Cor <select>…</select></label>: o nome acessível vira "Cor --" (inclui a opção escolhida);
+            # aceita rótulo que COMEÇA com o texto pedido, só se for o único campo assim (nunca chuta entre vários)
+            if label.strip():
+                yield "aria-prefix", pg.get_by_label(re.compile(r"^\s*" + re.escape(label.strip()) + r"(?![\w])", re.I))
 
     def _find(self, label: str, kind: str):
         for strategy, loc in self._candidates(label, kind):
             try:
+                if strategy == "aria-prefix":
+                    vis = [x for x in loc.all() if x.is_visible()]
+                    if len(vis) == 1:
+                        self._locator_used = "aria"
+                        return vis[0]
+                    continue
                 if loc.count() > 0 and loc.first.is_visible():
                     self._locator_used = strategy
                     return loc.first
@@ -558,9 +619,12 @@ class TP:
                 self.emit(type="log", level=30, message=f"relógio controlado indisponível: {e}")
         seed = os.environ.get("TP_RANDOM_SEED")
         if seed:
+            # semente + linha da massa: repetível, e cada linha gera valores próprios (protocolos diferentes)
+            base_seed = (int(seed) if seed.isdigit() else 42) + (self.row or 0)
             ctx.add_init_script("(() => { let s = %d >>> 0; Math.random = () => { s = (s + 0x6D2B79F5) >>> 0; let t = s;"
                                 " t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61);"
-                                " return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; })();" % (int(seed) if seed.isdigit() else 42))
+                                " return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; })();" % base_seed)
+            self.rec.note(f"Math.random controlado (semente {base_seed})")
 
     def _on_dialog(self, d) -> None:
         """alert/confirm/prompt: registra o texto (evidência) e responde conforme o passo pediu (padrão: aceitar)."""
@@ -588,18 +652,39 @@ class TP:
 
     def upload(self, label: str, path: str) -> None:
         """Envia arquivo da massa de teste (pasta 'massa' do código gerado ou caminho absoluto) no campo de arquivo."""
+        label, path = self._val(label), self._val(path)
         p = Path(path)
         if not p.is_absolute():
-            for base in (Path.cwd() / "massa", Path.cwd(), self.evidence_dir.parent):
+            for base in (Path.cwd() / "anexos", Path.cwd() / "massa", Path.cwd(), self.evidence_dir.parent):
                 if (base / path).exists():
                     p = base / path
                     break
         if not p.exists():
-            raise StepFailed(f'Arquivo de massa "{path}" não encontrado (coloque em massa/ do projeto)')
+            raise StepFailed(f'Arquivo de massa "{path}" não encontrado (coloque em anexos/ do pacote)')
         pg = self._ensure_page()
-        for loc in (pg.get_by_label(label, exact=False), pg.locator(f'input[type=file][name="{label}"]'), pg.locator("input[type=file]")):
+        ex = self._explicit(label)
+        if ex:
+            # seletor explícito vale só ele (nunca cai em "o primeiro campo de arquivo da tela"); se apontar para um
+            # botão/área, usa o input de arquivo de dentro
+            inner = ex[1].locator("input[type=file]")
+            cands = [ex[1]] if self._is_file_input(ex[1]) else [inner]
+        else:
+            files = pg.locator("input[type=file]")
+            cands = [pg.get_by_label(label, exact=False), pg.locator(f'input[type=file][name="{label}"]')]
+            try:
+                if files.count() == 1:          # rótulo não achado, mas só existe um campo de arquivo: sem ambiguidade
+                    cands.append(files)
+            except Exception:  # noqa: BLE001
+                pass
+        for loc in cands:
             try:
                 if loc.count() > 0:
+                    if self.input_mode == "human" and ex and not loc.first.is_visible():
+                        # campo escondido atrás de um botão estilizado: o seletor do plano aponta o input; envia direto
+                        loc.first.set_input_files(str(p))
+                        self.rec.note(f"Upload em {label}: campo escondido, arquivo enviado direto ao input")
+                        self._locator_used = ex[0]
+                        return
                     if self.input_mode == "human":
                         with pg.expect_file_chooser(timeout=self.timeout_ms) as fc:
                             trigger = pg.get_by_text(label, exact=False).first
@@ -607,13 +692,19 @@ class TP:
                         fc.value.set_files(str(p))
                     else:
                         loc.first.set_input_files(str(p))
-                    self._locator_used = "aria"
+                    self._locator_used = ex[0] if ex else "aria"
                     return
             except StepFailed:
                 raise
             except Exception:  # noqa: BLE001
                 continue
         raise StepFailed(f'Campo de arquivo "{label}" não encontrado')
+
+    def _is_file_input(self, loc) -> bool:
+        try:
+            return loc.count() > 0 and (loc.first.evaluate("e => e.tagName === 'INPUT' && e.type === 'file'") is True)
+        except Exception:  # noqa: BLE001
+            return False
 
     def _any(self, label: str):
         pg = self._ensure_page()
@@ -638,6 +729,7 @@ class TP:
         return None
 
     def expect_enabled(self, label: str, enabled: bool = True) -> None:
+        label = self._val(label)
         el = self._any(label)
         if el is None:
             raise StepFailed(f'"{label}" não encontrado')
@@ -647,10 +739,15 @@ class TP:
             raise StepFailed(f'"{label}" está {"habilitado" if now else "desabilitado"}; esperado {"habilitado" if enabled else "desabilitado"}')
 
     def expect_visible(self, label: str, visible: bool = True) -> None:
+        label = self._val(label)
         pg = self._ensure_page()
         deadline = time.time() + (self.timeout_ms / 1000 if visible else 2)
         while True:
             el = self._any(label)
+            if el is not None and not el.is_visible():
+                ex = self._explicit(label)          # seletor com várias ocorrências: procura uma visível
+                alt = self._first_visible(ex[1], 0) if ex else None
+                el = alt or el
             now = bool(el is not None and el.is_visible())
             if now == visible:
                 if el is not None:
@@ -688,7 +785,10 @@ class TP:
         browser = pg.context.browser
         if browser is None:
             raise AgentRequired("Sondagem sem sessão precisa do modo de navegador isolado")
-        ctx = browser.new_context(viewport=self.viewport, locale="pt-BR")
+        # o navegador sem sessão também é gravado: é ele que mostra o que aconteceu (a página principal fica em branco)
+        rec = {"record_video_dir": str(self.evidence_dir / "video"), "record_video_size": dict(self.viewport)} if self.video else {}
+        ctx = browser.new_context(viewport=self.viewport, locale="pt-BR", **rec)
+        p2 = None
         try:
             p2 = ctx.new_page()
             p2.set_default_navigation_timeout(int(float(os.environ.get("TP_NAV_TIMEOUT_S", "45")) * 1000))
@@ -709,7 +809,20 @@ class TP:
                               f"{path} abriu o conteúdo sem sessão (status {resp.status if resp else '?'}).", self._url(path))
                 raise StepFailed(f'"{path}" abriu sem login: falta controle de acesso (OWASP A01)')
         finally:
+            vid = None
+            try:
+                vid = p2.video.path() if (p2 is not None and self.video and p2.video) else None
+            except Exception:  # noqa: BLE001
+                vid = None
             ctx.close()
+            if vid and Path(vid).exists():
+                dst = Path(vid).with_name(f"sem_login_{_slug(path)[:40]}.webm")
+                try:
+                    Path(vid).replace(dst)
+                    vid = dst
+                except OSError:
+                    pass
+                self.emit(type="evidence_file", kind="video", path=str(vid))
 
     def probe_upload(self, label: str, path: str, error_text: str | None = None) -> None:
         """Envia um arquivo que o app deveria recusar (ex.: .exe, .html, arquivo gigante): espera mensagem de erro
@@ -791,15 +904,21 @@ class TP:
             self.rec.note(f'"{label}": o app reformatou o valor digitado para "{"•••" if secret else got[:80]}"')
 
     def click(self, label: str) -> None:
+        label = self._val(label)
         if self.desktop:
             return self.desktop.click(label)
         el = self._find(label, "click")
         if el:
             self.rec.mark_element(el)
-            if self.input_mode == "human":
-                self._human_click(el, label)
-            else:
-                el.click()
+            try:
+                if self.input_mode == "human":
+                    self._human_click(el, label)
+                else:
+                    el.click()
+            except StepFailed:
+                raise
+            except Exception as e:  # noqa: BLE001
+                raise StepFailed(self._why_not_clickable(el, label) or f'Não foi possível clicar em "{label}": {str(e).splitlines()[0][:200]}') from e
             self.check_challenge()
             return
         pt = self._ocr_point(label)
@@ -820,8 +939,24 @@ class TP:
             return
         raise StepFailed(f'Elemento clicável "{label}" não encontrado (testid, papel, texto' + (", OCR)" if self.vision else ")"))
 
+    def _why_not_clickable(self, el, label: str) -> str | None:
+        """Motivo legível quando o app não deixa clicar: desabilitado, sem receber clique (pointer-events), escondido."""
+        try:
+            st = el.evaluate("""e => ({disabled: !!e.disabled || e.getAttribute('aria-disabled') === 'true',
+                pe: getComputedStyle(e).pointerEvents, visible: !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length)})""")
+        except Exception:  # noqa: BLE001
+            return None
+        if st.get("disabled"):
+            return f'"{label}" está desabilitado: o app não liberou a ação (algum campo obrigatório não foi aceito ou a tela não terminou de carregar)'
+        if st.get("pe") == "none":
+            return f'"{label}" não aceita clique (pointer-events: none): o app não liberou a ação'
+        if not st.get("visible"):
+            return f'"{label}" existe mas não está visível na tela'
+        return None
+
     def fill(self, label: str, value: str) -> None:
         value = self._val(value)
+        self.rec.filled[label] = self.rec.scrub(str(value))
         if self.desktop:
             return self.desktop.fill(label, value)
         el = self._find(label, "fill")
@@ -864,6 +999,7 @@ class TP:
 
     def select(self, label: str, value: str) -> None:
         value = self._val(value)
+        self.rec.filled[label] = self.rec.scrub(str(value))
         el = self._find(label, "fill")
         if not el:
             raise StepFailed(f'Lista "{label}" não encontrada')
@@ -886,6 +1022,7 @@ class TP:
 
     def check(self, label: str, on: bool = True) -> None:
         """Marca/desmarca caixa de seleção ou opção de rádio pelo rótulo."""
+        label = self._val(label)
         pg = self._ensure_page()
         ex = self._explicit(label)
         for strategy, loc in ((ex,) if ex else (("aria", pg.get_by_label(label, exact=True)), ("aria", pg.get_by_role("checkbox", name=label)),
@@ -906,6 +1043,7 @@ class TP:
         raise StepFailed(f'Opção "{label}" não encontrada para {"marcar" if on else "desmarcar"}')
 
     def expect_url(self, part: str) -> None:
+        part = self._val(part)
         pg = self._ensure_page()
         try:
             pg.wait_for_url(lambda u: part in u, timeout=self.timeout_ms)
@@ -914,18 +1052,37 @@ class TP:
             raise StepFailed(f'URL esperada contendo "{part}", atual: {pg.url}') from e
 
     def expect_text(self, text: str) -> None:
+        text = self._val(text)
         if self.desktop:
             return self.desktop.expect_text(text)
-        loc = self._ensure_page().get_by_text(text)
-        try:
-            loc.first.wait_for(state="visible", timeout=self.timeout_ms)
-            self.rec.mark_element(loc.first)
-            self._locator_used = "text"
-        except Exception as e:  # noqa: BLE001
-            raise StepFailed(f'Texto esperado não apareceu: "{text}"') from e
+        pg = self._ensure_page()
+        # o mesmo texto pode existir em telas escondidas (SPA): vale qualquer ocorrência VISÍVEL, não só a primeira do DOM
+        el = self._first_visible(pg.get_by_text(text), self.timeout_ms)
+        if el is None:
+            raise StepFailed(f'Texto esperado não apareceu: "{text}"')
+        self.rec.mark_element(el)
+        self._locator_used = "text"
+
+    def _first_visible(self, loc, timeout_ms: int):
+        """Primeiro elemento visível entre os que casam (até 50), esperando até timeout_ms."""
+        deadline = time.time() + timeout_ms / 1000
+        while True:
+            try:
+                n = min(loc.count(), 50)
+                for i in range(n):
+                    if loc.nth(i).is_visible():
+                        return loc.nth(i)
+            except Exception:  # noqa: BLE001
+                pass
+            if time.time() > deadline:
+                return None
+            self.page.wait_for_timeout(150)
 
     def expect_absent(self, text: str) -> None:
-        if self._ensure_page().get_by_text(text).count() > 0:
+        text = self._val(text)
+        pg = self._ensure_page()
+        pg.wait_for_timeout(300)
+        if self._first_visible(pg.get_by_text(text), 0) is not None:   # escondido em outra tela não conta como "aparece"
             raise StepFailed(f'Texto não deveria aparecer: "{text}"')
 
     def expect_field(self, label: str, value: str) -> None:
@@ -975,15 +1132,30 @@ class TP:
         r"\b([A-Z]{2,6}-\d{4,}(?:-\d+)?)\b",
     ]
 
-    def capture_id(self, label: str | None = None) -> str | None:
-        """Lê na tela o identificador criado (protocolo, nº do sinistro...) e guarda para o roteiro da validação humana.
-        Não falha se não achar: a pessoa localiza o registro pelos dados."""
+    def capture_id(self, label: str | None = None, name: str = "protocolo", required: bool = False) -> str | None:
+        """Lê na tela o identificador criado (protocolo, nº do sinistro...): guarda para o roteiro da validação humana e
+        como {{protocolo}} para os passos seguintes (ex.: buscar o protocolo no BPM). label pode ser o texto ao lado
+        do número ou um seletor (#protocolo-numero). Sem 'required', não falha se não achar."""
         try:
             text = self.page.inner_text("body", timeout=5000)
         except Exception:  # noqa: BLE001
             text = ""
         found = None
-        if label:
+        if label and (label.startswith(("#", "css=", "[", ".", "//", "xpath=")) or label in self.objects):
+            try:
+                el = self._any(label)
+                if el is None:
+                    self._ensure_page().wait_for_timeout(min(self.timeout_ms, 3000))
+                    el = self._any(label)
+                val = ""
+                if el is not None:
+                    tag = (el.evaluate("e => e.tagName") or "").lower()
+                    val = (el.input_value() if tag in ("input", "textarea") else el.inner_text(timeout=self.timeout_ms)).strip()
+                if val:
+                    found = (name.capitalize(), val.split()[0] if len(val.split()) == 1 else val)
+            except Exception:  # noqa: BLE001
+                found = None
+        elif label:
             m = re.search(re.escape(label) + r"\s*[:#nº°-]?\s*([A-Z0-9][\w./-]{3,})", text, re.I)
             if m:
                 found = (label, m.group(1))
@@ -998,11 +1170,22 @@ class TP:
         except Exception:  # noqa: BLE001
             pass
         if found:
-            self.rec.captured[found[0]] = found[1].rstrip(".-/")
-            self.rec.note(f"Identificador capturado: {found[0]} {found[1]}")
-            return found[1]
+            val = found[1].rstrip(".-/")
+            self.rec.captured[found[0]] = val
+            self.vars[_slug(name or "protocolo").replace("-", "_")] = val
+            self.vars.setdefault("identificador", val)
+            self.rec.note(f"Identificador capturado: {found[0]} {val}")
+            self._locator_used = "texto"
+            return val
         self.rec.note("Nenhum identificador encontrado na tela final")
+        if required:
+            raise StepFailed(f"Nenhum {name} encontrado na tela" + (f' em "{label}"' if label else ""))
         return None
+
+    def finish(self) -> None:
+        """Fim do caso: defeitos registrados sem interromper (erro de JavaScript tolerado) reprovam o caso aqui."""
+        if self.soft_failures:
+            raise StepFailed("O fluxo chegou ao fim, mas houve defeito registrado: " + " · ".join(self.soft_failures[:5]))
 
     def note_expected(self, text: str) -> None:
         self._expected = text

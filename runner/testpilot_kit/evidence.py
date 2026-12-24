@@ -326,6 +326,8 @@ class Recorder:
         self._layout_runs = 0
         self.captured: dict[str, str] = {}          # identificadores lidos na tela (massa para validação humana)
         self.captured_url: str | None = None
+        self.data_row: dict | None = None             # linha da planilha usada (testes com massa)
+        self.filled: dict[str, str] = {}               # campo → valor digitado/selecionado (senhas mascaradas)
         self.layout_count = 0                       # ocorrências de layout quebrado (texto cortado/sobreposto, grade...)
         self.ux_on = _flag("TP_UX")
         self._marks = (0, 0)
@@ -750,9 +752,11 @@ class Recorder:
             p = self.dir / "desempenho.json"
             p.write_text(json.dumps(self.perf, ensure_ascii=False, indent=1), encoding="utf-8")
             out.append(("perf", p))
-        if self.captured:
+        if self.captured or self.data_row or self.filled:
+            # massa usada no caso (linha da planilha) e o que foi gerado na tela (protocolo): evidência e roteiro da validação humana
             p = self.dir / "massa.json"
-            p.write_text(json.dumps({"captured": self.captured, "url": self.captured_url}, ensure_ascii=False, indent=1), encoding="utf-8")
+            p.write_text(json.dumps({**(self.data_row or {}), "preenchidos": self.filled, "captured": self.captured, "url": self.captured_url},
+                                    ensure_ascii=False, indent=1, default=str), encoding="utf-8")
             out.append(("json", p))
         if self.ux:
             p = self.dir / "ux.json"

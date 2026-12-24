@@ -163,8 +163,15 @@ def _run_builtin(runner, job: dict) -> None:
             if action is None:
                 # sem IA que entenda o passo o caso não foi testado: fica bloqueado (não é defeito do app nem falha do teste)
                 act("blocked", {"step": step})
-                status, error = "blocked", (f"Não executado: o passo “{step[:160]}” precisa de um provedor de IA para o agente "
-                                            "(Administração → IA, tarefa Agente) ou de uma frase objetiva (ex.: clicar \"Salvar\")")
+                if not job.get("steps"):
+                    # caso criado só a partir da regra/requisito (o plano não tem passos para ele): a causa real é a falta de passos
+                    status, error = "blocked", (f"Não executado: “{(job.get('title') or step)[:160]}” não tem passos no plano — só a "
+                                                "descrição da regra. Escreva os passos no plano (ex.: preencher/clicar/verificar) "
+                                                "ou configure um provedor de IA para o agente explorar (Administração → IA, tarefa Agente)")
+                else:
+                    status, error = "blocked", (f"Não executado: o passo “{step[:160]}” não está numa forma que o script entenda "
+                                                "(ex.: clicar \"Salvar\", preencher \"Campo\" com \"valor\") e não há provedor de IA para o "
+                                                "agente interpretá-lo (Administração → IA, tarefa Agente)")
                 break
             loop = guard.loop_check(action) if from_ai else None
             if loop:

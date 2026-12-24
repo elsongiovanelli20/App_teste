@@ -172,3 +172,41 @@
 O exemplo completo está em `exemplos\sinistros\plano-sinistros.txt`: 17 casos em 4 suítes, cobrindo a abertura e o
 acompanhamento do sinistro e o atendimento do analista. Inclui oráculos de conteúdo (a revisão não pode mostrar
 "Não informado"), verificação restrita ao card do sinistro, 2FA com dígito zero e placa no padrão antigo (RN-01).
+
+## 14. Pacote de automação completo, massa de 10 casos e correções desta leva
+
+**Pacote Python de cada plano** (Código gerado → Baixar .zip): pasta no padrão de automação em Python —
+`executar.py` (parâmetros `--base-url`, `--casos`, `--linhas`, `--visivel`, `--humano`, `--verificar`, `--sem-perguntas`),
+`tests/` (um arquivo por caso), `dados/massa.xlsx` + CSV por caso (aba LEIA-ME e dicionário com a **origem de cada valor**),
+`anexos/` (arquivos das fontes ou fictícios marcados como FAKE), `fontes/` (só as fontes do plano, nunca as confidenciais),
+`config/ambiente.exemplo.env`, `lib/testpilot_kit` embutido e `relatorios/<data>/resumo.html` ao final.
+- Caso com `massa: 10` (ou `tipo: ponta a ponta`) roda uma vez por linha da planilha; o resultado do caso agrega as linhas.
+- Valores da massa: linha 1 = plano; demais vêm das **fontes** (ex.: placas listadas na documentação), da **dica do campo na
+  própria tela** (texto de ajuda/placeholder capturado no mapeamento) ou de dado sintético válido (nome, CPF, telefone, data...).
+  Sem fonte para variar (consulta, código, opção) o valor do plano é mantido — inventar daria falso defeito.
+  Texto esperado que contém o valor preenchido acompanha a linha ("Cadastro concluído para {{nome}}").
+- **Autoteste do pacote** (botão "Executar autoteste"): o Provixa.IA extrai o zip numa pasta limpa, roda `executar.py` como
+  o usuário rodaria e separa erro do script, localizador não encontrado e falha do app.
+
+**Novas diretivas do caso**: `massa: N`, `depende de: CT-xxx` (o dependente fica *bloqueado* com a causa real quando o
+pré-requisito falha), `javascript: registrar`, `verificações: continuar`, `capturar protocolo "#seletor"` → `{{protocolo}}`.
+
+**Avisos de qualidade do plano** (na tela do plano): começo direto em etapa interna por URL, regra citada que não está nas
+fontes, dependência inexistente, `{{protocolo}}` usado antes de capturar.
+
+**Repetibilidade** (Projeto → Navegador → Controles): relógio fixo, semente de `Math.random`, fuso e viewport.
+A semente torna o comportamento aleatório do app reproduzível — não o elimina.
+
+**PDD/SDD gerados das fontes** quando o projeto não tem: pré-visualização e download Word/Markdown em Fontes.
+
+**Correções**: evidências (vídeo em branco, visualizador de logs), triagem (abrir defeito × ver detalhes), parecer da IA,
+validação da entrega, relatórios/exportação, motivos dos alertas do Painel, vários planos por projeto, botão voltar e
+painéis no lugar de navegação, janelas de envio de fontes, clonagem Git (data do commit), verificação de texto que pegava
+cópia oculta da SPA, envio de arquivo que ignorava o seletor explícito, mensagens de botão desabilitado.
+
+**Fila de trabalhos**: o servidor só reserva o que consegue executar (antes reservava sem vaga e o trabalho podia rodar em
+dobro), no máximo metade das vagas para trabalhos longos de IA (a leitura de fontes não fica parada atrás da geração de
+PDD/SDD), sem geração de documentos duplicada e, ao reiniciar, os trabalhos que ficaram reservados voltam na hora para a fila.
+
+**Início automático**: o servidor sobe ao entrar no Windows (atalho em Inicializar + tarefa "manter no ar" a cada 5 min) e o
+runner tem gatilho de logon. Agendamento vencido com a máquina desligada dispara uma vez quando o servidor volta.

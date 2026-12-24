@@ -70,11 +70,14 @@ def compare_steps(now: list, ref: list, cur_quality: dict | None = None, ref_qua
             continue
         rd = r["details"] or {}
         t, rt = d.get("target"), rd.get("target")
-        if t and rt:
-            if (t.get("label") or "").lower() != (rt.get("label") or "").lower() or (t.get("name") and rt.get("name") and t["name"] != rt["name"]) \
-                    or (t.get("section") and rt.get("section") and t["section"] != rt["section"]) or t.get("tag") != rt.get("tag"):
-                add("target_changed", f"passo usou outro elemento: antes “{rt.get('label') or rt.get('name')}” ({rt.get('section') or '—'}), "
-                                      f"agora “{t.get('label') or t.get('name')}” ({t.get('section') or '—'})", s["ord"])
+        ident = lambda x: (x.get("label") or x.get("name") or x.get("id") or x.get("selector") or "").strip()  # noqa: E731
+        if t and rt and ident(t) and ident(rt):
+            # só compara elementos identificáveis; "None → None" não diz nada a ninguém
+            if ident(t).lower() != ident(rt).lower() \
+                    or (t.get("section") and rt.get("section") and t["section"] != rt["section"]) \
+                    or (t.get("tag") and rt.get("tag") and t["tag"] != rt["tag"]):
+                add("target_changed", f"passo usou outro elemento: antes “{ident(rt)}” ({rt.get('section') or rt.get('tag') or '—'}), "
+                                      f"agora “{ident(t)}” ({t.get('section') or t.get('tag') or '—'})", s["ord"])
             elif t.get("id") != rt.get("id"):
                 add("id_changed", f"id do elemento mudou ({rt.get('id')} → {t.get('id')}), mas rótulo e seção são os mesmos", s["ord"])
         if s.get("locator_used") and r.get("locator_used") and s["locator_used"] != r["locator_used"]:

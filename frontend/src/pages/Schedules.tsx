@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, fmtDate } from "../api";
-import { Card, Chip, Modal, Page, Status, useAction, useApp, useCap } from "../ui";
+import { Card, Chip, Modal, Page, Status, useAction, useApp, useCap, openRoute } from "../ui";
 
 const COLORS = [["#DBEAFE", "#257de0"], ["#FFEDD5", "#f47230"], ["#CCFBF1", "#00b894"], ["#F3E8FF", "#7C3AED"]];
 const TRIGGERS: Record<string, string> = { cron: "Horário", push: "Push no Git", pull_request: "Pull request", deploy_bpm: "Deploy do processo BPM", release: "Calendário de release", manual: "Manual" };
@@ -75,7 +75,7 @@ export function SchedulesPage() {
           <div className="inline">
             <button className="btn p" disabled={busy || !Object.keys(edit).length} onClick={async () => { const r = await run(() => api.cap("schedules.update", { schedule_id: sel.id, changes: edit }), "Agendamento salvo"); if (r) { setSel(r); reload(); } }}>Salvar</button>
             {sel.origin === "ai" && <button className="btn" onClick={async () => { await run(() => api.cap("schedules.restore_ai", { schedule_id: sel.id }), "Sugestão da IA restaurada"); setSel(null); reload(); }}>Restaurar sugestão da IA</button>}
-            <button className="btn" onClick={async () => { const r = await run(() => api.cap("schedules.run_now", { schedule_id: sel.id }), "Disparado"); if (r) location.hash = "#/aovivo"; }}>Executar agora</button>
+            <button className="btn" onClick={async () => { const r = await run(() => api.cap("schedules.run_now", { schedule_id: sel.id }), "Disparado"); if (r) openRoute("#/aovivo", "Monitor ao vivo"); }}>Executar agora</button>
             <button className="btn" onClick={async () => { await run(() => api.cap("schedules.set_enabled", { schedule_id: sel.id, enabled: !sel.enabled }), sel.enabled ? "Pausado" : "Reativado"); setSel(null); reload(); }}>{sel.enabled ? "Pausar" : "Reativar"}</button>
           </div>
         </div>

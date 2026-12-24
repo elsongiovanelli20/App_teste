@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { api, fmtDate } from "../api";
-import { Card, Chip, Icon, Modal, Page, Status, useAction, useApp, useCap, askText } from "../ui";
+import { api, downloadProtected, fmtDate } from "../api";
+import { Card, Chip, Icon, Modal, Page, Status, useAction, useApp, useCap, askText, openRoute } from "../ui";
 import { Clarify } from "./Knowledge";
 
 export function PlansPage({ openGenerate = false }: { openGenerate?: boolean }) {
@@ -17,6 +17,8 @@ export function PlansPage({ openGenerate = false }: { openGenerate?: boolean }) 
   useEffect(() => { if (gen && projectId) { const t = setTimeout(openGen, 0); setGen(false); return () => clearTimeout(t); } }, [gen, projectId]);
   return <Page kicker="Planejar" title="Planos de teste" actions={<>
     <button className="btn" onClick={async () => { const n = await askText({ title: "Nova pasta de planos", label: "Nome da pasta", ok: "Criar pasta" }); if (n) { await run(() => api.cap("folders.create", { name: n, parent_id: folder, project_id: projectId }), "Pasta criada"); folders.reload(); } }}>Nova pasta</button>
+    <button className="btn" disabled={!projectId} onClick={() => projectId && panel({ title: "Novo plano", width: "md",
+      body: <NewPlan projectId={projectId} folderId={folder} plans={plans.data ?? []} onGenerate={openGen} onDone={() => plans.reload()} /> })}><Icon name="plus" />Novo plano</button>
     <button className="btn p" disabled={!projectId} onClick={openGen}><Icon name="spark" />Gerar plano com IA</button></>}>
     <div className="inline">
       <input type="search" placeholder="Buscar por nome…" value={flt.search} onChange={e => setFlt({ ...flt, search: e.target.value })} style={{ flex: "1 1 240px", width: "auto" }} aria-label="Buscar planos" />
@@ -59,10 +61,16 @@ export function GeneratePlan({ projectId, folderId = null, name = "" }: { projec
   const [g, setG] = useState({ name, ids: [] as number[] });
   const [needs, setNeeds] = useState<any>(null);
   const ready = (sources.data ?? []).filter(s => s.status === "ready");
+  const all = useCap<any[]>("plans.list", { project_id: projectId }, { deps: [projectId] });
+  const same = (all.data ?? []).find(p => p.name.trim().toLowerCase() === g.name.trim().toLowerCase());
   const done = (r: any) => { if (r?.plan_id) openPlan(panel, r.plan_id, g.name); };
   return <div className="stack">
     <p className="sub" style={{ margin: 0 }}>A IA estrutura o plano a partir das fontes processadas (pode vir sem estrutura) e cria uma versão para você revisar e aprovar.</p>
-    <label className="f">Nome do plano<input value={g.name} onChange={e => setG({ ...g, name: e.target.value })} placeholder="Contas a Pagar" autoFocus /></label>
+    <label className="f">Nome do plano<input value={g.name} onChange={e => setG({ ...g, name: e.target.value })} placeholder="Ex.: Regressão, Fumaça, Ponta a ponta Sinistro → BPM" autoFocus list="plan-names" /></label>
+    <datalist id="plan-names">{(all.data ?? []).map(p => <option key={p.id} value={p.name} />)}</datalist>
+    {same ? <div className="msg warn">Já existe o plano <b>{same.name}</b> ({same.current_version ?? same.latest_version}). Gerar com este nome cria uma <b>nova versão</b> dele.
+      Para ter outro plano, use outro nome.</div>
+      : g.name.trim() && <div className="msg info">Será criado o plano novo <b>{g.name.trim()}</b>. O projeto pode ter quantos planos quiser.</div>}
     <div className="lbl">Fontes usadas (nenhuma marcada = todas)</div>
     <div className="checklist">{ready.map(s => <label key={s.id} className="inline">
       <input type="checkbox" checked={g.ids.includes(s.id)} onChange={e => setG({ ...g, ids: e.target.checked ? [...g.ids, s.id] : g.ids.filter(i => i !== s.id) })} />{s.title} <Chip>{s.kind}</Chip></label>)}
@@ -85,6 +93,8 @@ export function PlanDetail({ id }: { id: number }) {
   const { busy, run } = useAction();
   const [vid, setVid] = useState<number | null>(null);
   const p = useCap("plans.get", { plan_id: id, version_id: vid }, { deps: [id, vid] });
+  const vId = p.data?.version?.id;
+  const lint = useCap(vId ? "plans.lint" : null, { version_id: vId }, { deps: [vId] });
   const [selCase, setSelCase] = useState<string | null>(null);
   const [cmp, setCmp] = useState<any>(null);
   const [ask, setAsk] = useState<any>(null);
@@ -105,8 +115,10 @@ export function PlanDetail({ id }: { id: number }) {
       {(approved || d.current_version_id) && <button className="btn p" onClick={() => setExec(true)}>Executar</button>}
     </>}>
     <div className="inline"><Status s={v.status} />{d.coverage?.uncovered?.length > 0 && <Chip kind="warn">sem caso: {d.coverage.uncovered.join(", ")}</Chip>}</div>
+    {lint.data?.warnings?.length > 0 && <details className="msg warn"><summary><b>{lint.data.warnings.length} aviso(s) de qualidade do plano</b> — confira antes de aprovar</summary>
+      <ul style={{ margin: "6px 0 0" }}>{lint.data.warnings.map((w: any, i: number) => <li key={i}><span className="mono">{w.case}</span> · {w.message || w.kind}</li>)}</ul></details>}
     {ask && <div className="card pad ai stack"><Chip kind="info">Assistente IA</Chip><div style={{ fontSize: 15 }}>{ask.next.question}</div>
-      <div className="inline"><button className="btn p" disabled={busy} onClick={async () => { const r = await run(() => api.cap("code.generate", { version_id: v.id }), "Código gerado"); if (r) location.hash = `#/codigo/${v.id}`; }}>Sim, gerar código</button>
+      <div className="inline"><button className="btn p" disabled={busy} onClick={async () => { const r = await run(() => api.cap("code.generate", { version_id: v.id }), "Código gerado"); if (r) openRoute(`#/codigo/${v.id}`, "Código gerado"); }}>Sim, gerar código</button>
         <button className="btn" onClick={() => setAsk(null)}>Depois</button></div></div>}
     <div className="row">
       <Card title="Suítes e casos" style={{ flex: "1 1 280px" }}>
@@ -186,37 +198,109 @@ function RunModal({ planId, cases, onClose }: { planId: number; cases: any[]; on
       const r: any = await run(() => api.cap("executions.start", { plan_id: planId, mode, case_codes: sel.length ? sel : null, build_label: build || null,
         input_mode: input, ...(browser ? { browser_mode: browser } : {}), ...(other ? { temp_user: tu.trim(), temp_password: tp } : {}) }));
       setTp("");
-      if (r) { onClose(); location.hash = `#/execucoes/${r.execution_id}`; }
+      if (r) { onClose(); openRoute(`#/execucoes/${r.execution_id}`, "Execução"); }
     }}>Executar agora</button>
   </Modal>;
 }
 
+/** Pacote completo (roda sozinho) + autoteste: o app executa o zip como o usuário faria e diz se o script fez o que o plano propõe. */
+function PackageCard({ d, reload }: { d: any; reload: () => void }) {
+  const { busy, run } = useAction();
+  const [rows, setRows] = useState("1-2");
+  const pk = d.checks?.package;
+  const st = d.checks?.selftest;
+  const running = st && ["queued", "running"].includes(st.status);
+  useEffect(() => { if (!running) return; const t = setInterval(reload, 4000); return () => clearInterval(t); }, [running]);
+  if (!pk) return null;
+  const dd = Object.entries(pk.data_driven || {});
+  return <Card title="Pacote de automação (roda sem o Provixa.IA)">
+    <div className="inline" style={{ gap: 8, flexWrap: "wrap" }}>
+      <Chip kind={pk.kit_embedded ? "ok" : "warn"}>{pk.kit_embedded ? "Kit embutido em lib/" : "Kit não embutido"}</Chip>
+      {dd.map(([code, n]) => <Chip key={code} kind="info">{code}: planilha com {String(n)} casos simulados</Chip>)}
+      <Chip kind="info">Anexos {pk.attachments}{pk.fake_attachments ? ` · ${pk.fake_attachments} fictício(s) FAKE` : ""}</Chip>
+      <Chip>Fontes copiadas {pk.sources_copied}</Chip>
+    </div>
+    <p className="sub">Baixe o .zip, rode <span className="mono">python executar.py --verificar</span> e depois <span className="mono">python executar.py</span>: o README explica pastas, massa (dados/massa.xlsx, com a origem de cada valor) e configuração. Credenciais nunca vão no pacote.</p>
+    <div className="inline" style={{ gap: 8, alignItems: "flex-end" }}>
+      <label className="f" style={{ margin: 0 }}>Linhas da massa<input value={rows} onChange={e => setRows(e.target.value)} style={{ width: 90 }} /></label>
+      <button className="btn p" disabled={busy || running} onClick={async () => { await run(() => api.cap("code.selftest", { artifact_id: d.id, rows }), "Autoteste na fila"); reload(); }}>
+        <Icon name="play" size={14} />{running ? "Autoteste rodando…" : "Executar autoteste"}</button>
+      <span className="sub" style={{ margin: 0 }}>Roda o zip exportado numa pasta nova contra o ambiente do projeto.</span>
+    </div>
+    {st && !running && <div className="stack" style={{ marginTop: 10 }}>
+      <div className={`msg ${st.status === "ok" ? "ok" : st.status === "error" || st.status === "package_error" ? "bad" : "warn"}`}>
+        {st.status === "ok" ? "O script executou o que o plano propõe: nenhum erro do script/pacote." :
+         st.status === "package_error" ? "O pacote não passou na conferência (planilha, anexos ou coleta dos testes)." :
+         st.status === "error" ? `Autoteste não terminou: ${st.error}` : "Há erro do SCRIPT: o gerador precisa de ajuste."}
+        {st.finished_at && <span className="sub"> · linhas {st.rows} · {fmtDate(st.finished_at)}</span>}</div>
+      {st.steps_executed != null && <div className="inline" style={{ gap: 8 }}>
+        <Chip kind="ok">{st.steps_passed}/{st.steps_executed} passos passaram</Chip>
+        <Chip kind={st.script_errors?.length ? "bad" : "ok"}>Erros do script: {st.script_errors?.length ?? 0}</Chip>
+        <Chip kind={st.locator_failures?.length ? "warn" : "ok"}>Elemento não achado: {st.locator_failures?.length ?? 0}</Chip>
+        <Chip kind={st.app_failures?.length ? "bad" : "ok"}>Falhas do app: {st.app_failures?.length ?? 0}</Chip></div>}
+      {(st.results ?? []).length > 0 && <table className="tbl"><thead><tr><th>Caso</th><th>Resultado</th><th>Motivo</th></tr></thead>
+        <tbody>{st.results.map((r: any, i: number) => <tr key={i}><td className="mono">{r.case}</td><td><Status s={r.status} /></td><td className="sub">{r.message}</td></tr>)}</tbody></table>}
+      {[...(st.script_errors ?? []), ...(st.locator_failures ?? [])].slice(0, 8).map((x: any, i: number) => <div key={i} className="msg warn"><b>{x.passo}</b> — {x.mensagem}</div>)}
+    </div>}
+  </Card>;
+}
+
 export function CodePage({ versionId }: { versionId: number }) {
   const { busy, run } = useAction();
+  const { toast } = useApp();
   const a = useCap("code.get", { version_id: versionId }, { deps: [versionId] });
-  const [file, setFile] = useState<{ path: string; content: string } | null>(null);
+  const [file, setFile] = useState<{ path: string; content: string; binary?: boolean; bytes?: number } | null>(null);
+  const [loadingFile, setLoadingFile] = useState(false);
+  const [q, setQ] = useState("");
+  const [open, setOpen] = useState<Record<string, boolean>>({ "": true, tests: true, pages: true });
   const d = a.data;
-  return <Page kicker="Código de execução" title="Código Python gerado" sub={d ? `pytest + testpilot_kit · ${d.framework} · OCR ${d.vision_mode} · ${d.storage_path}` : undefined}
-    actions={<button className="btn p" disabled={busy} onClick={async () => { await run(() => api.cap("code.generate", { version_id: versionId }), "Código regenerado"); a.reload(); }}>Regenerar</button>}>
+  const openFile = async (path: string) => {
+    setLoadingFile(true);
+    try { setFile(await api.cap("code.read_file", { artifact_id: d.id, path })); } catch (e: any) { toast(e.message, true); } finally { setLoadingFile(false); }
+  };
+  // abre direto o primeiro teste: a tela nunca começa com o visualizador vazio
+  useEffect(() => { if (d && !file) { const first = d.files.find((f: any) => f.path.startsWith("tests/")) ?? d.files[0]; if (first) openFile(first.path); } }, [d?.id]);
+  const groups: Record<string, any[]> = {};
+  for (const f of (d?.files ?? []).filter((f: any) => !q || f.path.toLowerCase().includes(q.toLowerCase()) || (f.case_code ?? "").toLowerCase().includes(q.toLowerCase()))) {
+    const dir = f.path.includes("/") ? f.path.split("/")[0] : "";
+    (groups[dir] ??= []).push(f);
+  }
+  const lines = (file?.content ?? "").split("\n");
+  return <Page kicker="Código de execução" title="Código Python gerado" sub={d ? `pytest + testpilot_kit · ${d.framework} · OCR ${d.vision_mode}` : undefined}
+    actions={<div className="inline">
+      {d && <button className="btn" onClick={() => downloadProtected(`/api/code/${d.id}.zip`, `codigo-v${versionId}.zip`).catch(e => toast(e.message, true))}><Icon name="download" />Baixar .zip</button>}
+      <button className="btn p" disabled={busy} onClick={async () => { await run(() => api.cap("code.generate", { version_id: versionId }), "Código regenerado"); setFile(null); a.reload(); }}>Regenerar</button></div>}>
     {a.error && <div className="msg warn">{a.error.message} <button className="btn sm" onClick={async () => { await run(() => api.cap("code.generate", { version_id: versionId }), "Código gerado"); a.reload(); }}>Gerar agora</button></div>}
-    {d && <div className="row">
-      <Card title={`Arquivos (${d.files.length})`} style={{ flex: "1 1 260px" }}>
-        <div className="tree">{d.files.map((f: any) => <div key={f.path} className={file?.path === f.path ? "on" : ""} onClick={async () => setFile(await api.cap("code.read_file", { artifact_id: d.id, path: f.path }))}>
-          <span className="mono">{f.path}</span>{f.case_code && <Chip>{f.case_code}</Chip>}</div>)}</div>
-      </Card>
-      <section className="card" style={{ flex: "3 1 520px", overflow: "hidden", background: "#0F172A" }}>
-        <div className="mono" style={{ padding: "10px 16px", color: "var(--muted2)", borderBottom: "1px solid #1E293B" }}>{file?.path ?? "Selecione um arquivo"}</div>
-        <pre className="mono" style={{ margin: 0, padding: 16, color: "#E2E8F0", overflowX: "auto", minHeight: 300 }}>{file?.content}</pre>
-      </section>
-      <Card title="Verificações" style={{ flex: "1 1 240px" }}>
-        <div className="stack" style={{ fontSize: 13 }}>
-          <div className="inline" style={{ justifyContent: "space-between" }}><span>Sintaxe Python</span><Status s={d.checks.syntax_errors?.length ? "failed" : "ok"} label={`${d.checks.syntax_ok} ok`} /></div>
-          <div className="inline" style={{ justifyContent: "space-between" }}><span>Passos determinísticos</span><Chip kind="ok">{d.checks.steps_script}/{d.checks.steps_total}</Chip></div>
-          <div className="inline" style={{ justifyContent: "space-between" }}><span>Passos para o agente</span><Chip kind="info">{d.checks.steps_agent}</Chip></div>
-          <div className="inline" style={{ justifyContent: "space-between" }}><span>Rastreio caso → arquivo</span><Chip kind="ok">{d.checks.traceability}</Chip></div>
-          {d.checks.syntax_errors?.map((e: string) => <div key={e} className="msg bad">{e}</div>)}
-        </div>
-      </Card>
+    {!d && !a.error && <div className="skel" style={{ height: 300 }} />}
+    {d && <div className="stack">
+      <div className="inline" style={{ gap: 8 }}>
+        <Chip kind={d.checks.syntax_errors?.length ? "bad" : "ok"}>Sintaxe Python: {d.checks.syntax_ok} ok{d.checks.syntax_errors?.length ? ` · ${d.checks.syntax_errors.length} erro(s)` : ""}</Chip>
+        <Chip kind="ok">Passos determinísticos {d.checks.steps_script}/{d.checks.steps_total}</Chip>
+        <Chip kind="info">Passos para o agente {d.checks.steps_agent}</Chip>
+        <Chip kind="ok">Rastreio caso → arquivo {d.checks.traceability}</Chip>
+        <span className="sub" style={{ margin: 0 }}>{d.files.length} arquivos · <span className="mono">{d.storage_path}</span></span>
+      </div>
+      {d.checks.syntax_errors?.map((e: string) => <div key={e} className="msg bad">{e}</div>)}
+      <PackageCard d={d} reload={a.reload} />
+      <div className="codegrid">
+        <section className="card codetree" aria-label="Arquivos">
+          <input placeholder="Filtrar arquivo ou caso…" value={q} onChange={e => setQ(e.target.value)} aria-label="Filtrar arquivos" />
+          <div className="tree">{Object.entries(groups).sort(([x], [y]) => x === "" ? -1 : y === "" ? 1 : x.localeCompare(y)).map(([dir, fs]) => <div key={dir}>
+            {dir && <button className="tree-dir" aria-expanded={!!(open[dir] || q)} onClick={() => setOpen({ ...open, [dir]: !open[dir] })}>
+              <Icon name={open[dir] || q ? "chevron-down" : "chevron"} size={12} />{dir}/ <span className="sub" style={{ margin: 0 }}>{fs.length}</span></button>}
+            {(open[dir] || q || dir === "") && fs.map((f: any) => <div key={f.path} role="button" tabIndex={0} className={file?.path === f.path ? "on" : ""}
+              onClick={() => openFile(f.path)} onKeyDown={e => e.key === "Enter" && openFile(f.path)} style={{ paddingLeft: dir ? 22 : 8 }}>
+              <span className="mono">{dir ? f.path.slice(dir.length + 1) : f.path}</span>{f.case_code && <Chip>{f.case_code}</Chip>}</div>)}
+          </div>)}</div>
+        </section>
+        <section className="card codeview">
+          <div className="codebar"><span className="mono">{file?.path ?? "Selecione um arquivo"}</span>
+            {file && !file.binary && <button className="btn sm ghost" onClick={() => { navigator.clipboard?.writeText(file.content); toast("Copiado"); }}>Copiar</button>}</div>
+          {loadingFile ? <div className="empty" style={{ color: "#94A3B8" }}><span className="spin" role="status" aria-label="Carregando" /></div>
+            : file?.binary ? <div className="empty" style={{ color: "#CBD5E1" }}>Arquivo binário ({file.bytes} bytes) — imagem-âncora ou anexo usado pelos testes. Baixe o .zip para ver.</div>
+            : <pre className="mono codepre">{file ? lines.map((l, n) => <div key={n}><span className="ln">{n + 1}</span>{l || " "}</div>) : null}</pre>}
+        </section>
+      </div>
     </div>}
   </Page>;
 }
@@ -247,5 +331,37 @@ export function TestDataView({ versionId }: { versionId: number }) {
           <td>{f.boundary.length ? f.boundary.map((x: any, i: number) => <div key={i}>{show(x.value)} <span className="sub">· {x.why}</span></div>) : <span className="sub">—</span>}</td>
           <td>{f.invalid.map((x: any, i: number) => <div key={i}>{show(x.value)} <span className="sub">· {x.why}</span></div>)}</td></tr>)}</tbody></table></div>}
     </Card>
+  </div>;
+}
+
+
+/** Novo plano: gerar das fontes, cadastrar em branco (editar caso a caso) ou duplicar um existente. */
+function NewPlan({ projectId, folderId, plans, onGenerate, onDone }: { projectId: number; folderId: number | null; plans: any[]; onGenerate: () => void; onDone: () => void }) {
+  const { busy, run } = useAction();
+  const { panel } = useApp();
+  const [mode, setMode] = useState<"gen" | "blank" | "dup">("blank");
+  const [name, setName] = useState("");
+  const [src, setSrc] = useState<number | "">(plans[0]?.id ?? "");
+  const [execMode, setExecMode] = useState("hybrid");
+  const exists = plans.some(p => p.name.trim().toLowerCase() === name.trim().toLowerCase());
+  const go = async () => {
+    const r = mode === "blank" ? await run(() => api.cap("plans.create", { project_id: projectId, name: name.trim(), folder_id: folderId, default_mode: execMode }), "Plano criado")
+      : await run(() => api.cap("plans.duplicate", { plan_id: Number(src), new_name: name.trim() }), "Plano duplicado");
+    if (r?.plan_id) { onDone(); openPlan(panel, r.plan_id, name.trim()); }
+  };
+  return <div className="stack">
+    <div className="choice-grid" role="radiogroup" aria-label="Como criar">
+      {([["gen", "Gerar pelas fontes (IA)", "Estrutura suítes e casos a partir dos documentos, BPMN, protótipos e código enviados."],
+         ["blank", "Cadastrar em branco", "Cria o plano vazio para você montar os casos (passos em linguagem natural)."],
+         ["dup", "Duplicar um plano", "Copia um plano existente para virar outro (ex.: fumaça a partir da regressão)."]] as const).map(([k, t, d]) =>
+        <button key={k} role="radio" aria-checked={mode === k} className={`card pad choice ${mode === k ? "on" : ""}`} onClick={() => setMode(k)}><b>{t}</b><span className="sub" style={{ margin: 0 }}>{d}</span></button>)}
+    </div>
+    {mode === "gen" ? <button className="btn p" onClick={() => { panel(null); setTimeout(onGenerate, 0); }}><Icon name="spark" />Continuar para gerar com IA</button> : <>
+      {mode === "dup" && <label className="f">Plano de origem<select value={src} onChange={e => setSrc(Number(e.target.value))}>{plans.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>}
+      <label className="f">Nome do novo plano<input value={name} onChange={e => setName(e.target.value)} placeholder="Ex.: Fumaça diária" autoFocus /></label>
+      {exists && <div className="msg warn">Já existe um plano com esse nome neste projeto.</div>}
+      {mode === "blank" && <label className="f">Modo padrão de execução<select value={execMode} onChange={e => setExecMode(e.target.value)}>
+        <option value="hybrid">Híbrido (script + agente onde precisar)</option><option value="script">Script Python</option><option value="agent">Agente de IA</option></select></label>}
+      <button className="btn p" disabled={busy || !name.trim() || exists || (mode === "dup" && !src)} onClick={go}>{mode === "blank" ? "Criar plano" : "Duplicar"}</button></>}
   </div>;
 }

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any
 
 from testpilot.ai import heuristic
@@ -197,7 +198,11 @@ async def plans_generate(ctx: Ctx, project_id: int, name: str, source_ids: list[
         text = "\n".join(filter_chunks(sc, [r["content"] for r in await conn.fetch(
             "SELECT c.content FROM kb.chunks c JOIN kb.sources s ON s.id=c.source_id WHERE c.source_id = ANY($1) "
             "AND s.kind IN ('test_plan_text','user_story','document','pdd','sdd','transcript','conversation') ORDER BY c.source_id, c.ord", ids)]))
-        reqs = rows(await conn.fetch("SELECT code, kind, text, story_key FROM kb.requirements WHERE project_id=$1 AND active", project_id))
+        all_reqs = rows(await conn.fetch("SELECT code, kind, text, story_key, source_id FROM kb.requirements WHERE project_id=$1 AND active", project_id))
+        # plano a partir de fontes escolhidas: cobre os requisitos DESSAS fontes (os outros planos cobrem os demais)
+        in_text = {m.upper() for m in re.findall(r"\b(?:REQ|RN|AC|RF|US)-\d+\b", text, re.I)}
+        reqs = [{k: r[k] for k in ("code", "kind", "text", "story_key")} for r in all_reqs
+                if source_ids is None or r["code"] in in_text or r["source_id"] in ids]
         confidential = await conn.fetchval("SELECT bool_or(confidential) FROM kb.sources WHERE id = ANY($1)", ids) or False
         rules = [r["text"] for r in await conn.fetch("SELECT text FROM plan.acceptance_rules WHERE project_id=$1 AND active", project_id)]
     scope_txt = scope_prompt(sc)
@@ -228,16 +233,19 @@ async def plans_generate(ctx: Ctx, project_id: int, name: str, source_ids: list[
         # sem IA: os fluxos do escopo vêm primeiro (cada área vira suíte), depois o texto das fontes
         structured = heuristic.structure_plan((scope_flows + "\n" + text) if scope_flows else text, reqs)
     structured = unique_case_codes(tag_areas(sc, structured))
+    lint = heuristic.lint_plan(structured, {r["code"] for r in all_reqs})
     # web: o app só abre (ou deve ser testado) em janela anônima/InPrivate? decide pelas fontes; o ajuste manual vale mais
     private = heuristic.detect_private_browsing("\n".join([scope_txt or "", scope_flows or "", text]))
     async with connection() as conn:
         prof = await conn.fetchval("SELECT profile FROM core.projects WHERE id=$1", project_id) or {}
         if (prof.get("browser") or {}).get("source") != "manual":
             newb = {"private": bool(private), "why": (private or {}).get("why"), "source": "fontes"}
-            if newb != prof.get("browser"):
-                await conn.execute("UPDATE core.projects SET profile = coalesce(profile, '{}'::jsonb) || jsonb_build_object('browser', $2::jsonb) "
-                                   "WHERE id=$1", project_id, newb)
-            prof["browser"] = newb
+            cur = prof.get("browser") or {}
+            if any(cur.get(k) != v for k, v in newb.items()):
+                # só a decisão de janela anônima muda: relógio/semente/fuso/tela (repetibilidade) são preservados
+                await conn.execute("UPDATE core.projects SET profile = coalesce(profile, '{}'::jsonb) || jsonb_build_object('browser', "
+                                   "coalesce(profile->'browser', '{}'::jsonb) || $2::jsonb) WHERE id=$1", project_id, newb)
+            prof["browser"] = {**cur, **newb}
     if isinstance(structured.get("stats"), dict):
         structured["stats"]["cases"] = sum(len(s["cases"]) for s in structured["suites"])
     async with transaction() as conn:
@@ -262,13 +270,18 @@ async def plans_generate(ctx: Ctx, project_id: int, name: str, source_ids: list[
         cs = await conn.fetchval("SELECT change_summary FROM plan.versions WHERE id=$1", vid) or {}
     if cs.get("massa_gerada"):
         stats["massa_gerada"] = cs["massa_gerada"]
+    if lint:
+        async with connection() as conn:
+            await conn.execute("UPDATE plan.versions SET change_summary = coalesce(change_summary,'{}'::jsonb) || jsonb_build_object('avisos', $2::jsonb) "
+                               "WHERE id=$1", vid, lint)
     return {"plan_id": pid, "version_id": vid, "provider": provider, "stats": stats, "strategy": readiness["strategy"],
-            "open_questions": readiness["open"],
+            "open_questions": readiness["open"], "warnings": lint,
             "message": f"Estruturei {stats.get('suites')} suítes e {stats.get('cases')} casos."
                        + (f" Gerei massa para {stats['massa_gerada']['passos']} passo(s) sem valor "
                           f"({', '.join(stats['massa_gerada']['campos'][:6])})." if stats.get("massa_gerada") else "")
                        + (" As fontes indicam que o app abre em janela anônima/InPrivate: os casos web vão rodar assim."
                           if (prof.get("browser") or {}).get("private") else "")
+                       + (f" {len(lint)} aviso(s) de qualidade para revisar (ex.: {lint[0]['message'][:140]})" if lint else "")
                        + " Revise e aprove o plano."}
 
 
@@ -351,6 +364,25 @@ async def plans_update(ctx: Ctx, plan_id: int, name: str | None = None, folder_i
             plan_id, name, folder_id, tags, default_mode, archived))
 
 
+@capability("plans.create", permission="plans.write", mutates=True)
+async def plans_create(ctx: Ctx, project_id: int, name: str, folder_id: int | None = None, default_mode: str = "hybrid",
+                       suites: list[dict] | None = None) -> dict:
+    """Cadastra um plano novo (em branco ou com suítes informadas), sem gerar pelas fontes. Cada projeto pode ter
+    quantos planos quiser: regressão, fumaça, ponta a ponta, por módulo…"""
+    ctx.require_project(project_id)
+    name = (name or "").strip()
+    if not name:
+        raise AppError("name_required", "Informe o nome do plano")
+    async with transaction() as conn:
+        if await conn.fetchval("SELECT 1 FROM plan.plans WHERE project_id=$1 AND lower(name)=lower($2)", project_id, name):
+            raise AppError("plan_exists", f"Já existe um plano “{name}” neste projeto. Escolha outro nome ou abra o existente.", status=409)
+        pid = await conn.fetchval("INSERT INTO plan.plans (project_id, folder_id, name, tags, owner_id, default_mode) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id",
+                                  project_id, folder_id, name, [], ctx.principal.user_id, default_mode)
+        vid = await _insert_version(conn, pid, {"suites": suites or [{"name": "Suíte 1", "cases": []}]}, generated_by="user",
+                                    user_id=ctx.principal.user_id, major=1, minor=0, parent_id=None, change_summary={"created": "manual"})
+    return {"plan_id": pid, "version_id": vid}
+
+
 @capability("plans.duplicate", permission="plans.write", mutates=True)
 async def plans_duplicate(ctx: Ctx, plan_id: int, new_name: str) -> dict:
     """Duplica o plano (última versão) com outro nome."""
@@ -430,7 +462,47 @@ async def projects_set_browser(ctx: Ctx, project_id: int, private: bool | None) 
     val = {"private": None, "why": None, "source": "fontes"} if private is None else \
         {"private": bool(private), "why": "definido manualmente no projeto", "source": "manual"}
     async with connection() as conn:
-        await conn.execute("UPDATE core.projects SET profile = coalesce(profile, '{}'::jsonb) || jsonb_build_object('browser', $2::jsonb) "
-                           "WHERE id=$1", project_id, val)
+        await conn.execute("UPDATE core.projects SET profile = coalesce(profile, '{}'::jsonb) || jsonb_build_object('browser', "
+                           "coalesce(profile->'browser', '{}'::jsonb) || $2::jsonb) WHERE id=$1", project_id, val)
     await record(ctx, action="projects.browser_set", target_kind="project", target_id=str(project_id), project_id=project_id, details=val)
     return val
+
+
+@capability("projects.set_controls", permission="plans.write", mutates=True)
+async def projects_set_controls(ctx: Ctx, project_id: int, clock: str | None = None, random_seed: int | None = None,
+                                timezone: str | None = None, viewport: str | None = None) -> dict:
+    """Controles de repetibilidade dos casos web: relógio fixo/inicial do navegador (ISO, ex. 2026-01-15T10:00:00-03:00),
+    semente do Math.random, fuso e tamanho de tela (ex. 390x844). Vazio = comportamento real do navegador."""
+    from datetime import datetime as _dt
+    from testpilot.services.audit import record
+    ctx.require_project(project_id)
+    if clock:
+        try:
+            _dt.fromisoformat(clock)
+        except ValueError:
+            raise AppError("bad_clock", "Relógio: use data/hora ISO, ex. 2026-01-15T10:00:00-03:00")
+    if viewport and not re.fullmatch(r"\d{3,4}x\d{3,4}", viewport):
+        raise AppError("bad_viewport", "Tela: largura x altura, ex. 1366x768 ou 390x844")
+    if timezone and not re.fullmatch(r"[A-Za-z_]+(/[A-Za-z_+-]+){0,2}", timezone):
+        raise AppError("bad_timezone", "Fuso IANA, ex. America/Sao_Paulo")
+    val = {"clock": clock or None, "random_seed": random_seed, "timezone": timezone or None, "viewport": viewport or None}
+    async with connection() as conn:
+        await conn.execute("UPDATE core.projects SET profile = coalesce(profile, '{}'::jsonb) || jsonb_build_object('browser', "
+                           "coalesce(profile->'browser', '{}'::jsonb) || $2::jsonb) WHERE id=$1", project_id, val)
+    await record(ctx, action="projects.controls_set", target_kind="project", target_id=str(project_id), project_id=project_id, details=val)
+    return val
+
+
+@capability("plans.lint", permission="plans.read")
+async def plans_lint(ctx: Ctx, version_id: int) -> dict:
+    """Avisos de qualidade da versão: começo direto em etapa interna (URL), regra citada sem fonte, dependência
+    inexistente, protocolo usado antes de ser capturado."""
+    async with connection() as conn:
+        v = await load_version(conn, version_id)
+        ctx.require_project(v["project_id"])
+        known = {r["code"] for r in await conn.fetch("SELECT code FROM kb.requirements WHERE project_id=$1 AND active", v["project_id"])}
+    for s in v["suites"]:
+        for c in s["cases"]:
+            for st in c["steps"]:
+                st["parsed"] = st.get("parsed") or heuristic.parse_step(st["action"])
+    return {"version_id": version_id, "warnings": heuristic.lint_plan(v, known)}

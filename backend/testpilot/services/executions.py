@@ -122,6 +122,13 @@ async def start_execution(ctx: Ctx, *, plan_id: int, version_id: int | None = No
             if env and (env["bypass"] or {}).get("secret_ref") else None
         prof = await conn.fetchval("SELECT profile FROM core.projects WHERE id=$1", p["project_id"]) or {}
         proj_private = bool((prof.get("browser") or {}).get("private")) and app_type not in ("desktop", "sap_gui", "api")
+        # casos primeiro (para ligar dependências), trabalhos depois
+        cr_ids: dict[str, int] = {}
+        for c in cases:
+            rows_n = int((c.get("test_data") or {}).get("planilha") or 0)
+            cr_ids[c["code"]] = await conn.fetchval(
+                "INSERT INTO run.case_runs (execution_id, project_id, case_id, case_code, total_steps) VALUES ($1,$2,$3,$4,$5) RETURNING id",
+                eid, p["project_id"], c["id"], c["code"], len(c["steps"]) * max(1, rows_n))
         for c in cases:
             bmode = browser_mode or (c.get("test_data") or {}).get("navegador") or ("private" if proj_private else None)
             if bmode == "isolated":
@@ -130,9 +137,15 @@ async def start_execution(ctx: Ctx, *, plan_id: int, version_id: int | None = No
                                                                 ("script" if c["steps"] else "agent"))
             if effective != "script" and mode == "script":
                 effective = "script"  # modo script força tudo determinístico; passos livres viram "pendente de agente"
-            cr = await conn.fetchval(
-                "INSERT INTO run.case_runs (execution_id, project_id, case_id, case_code, total_steps) VALUES ($1,$2,$3,$4,$5) RETURNING id",
-                eid, p["project_id"], c["id"], c["code"], len(c["steps"]))
+            cr = cr_ids[c["code"]]
+            deps = [d for d in (c.get("test_data") or {}).get("depende_de") or [] if d != c["code"]]
+            missing = [d for d in deps if d not in cr_ids]
+            if missing:
+                # pré-requisito fora desta execução: não dá para saber se o cenário existe — bloqueia com a causa real
+                await conn.execute("UPDATE run.case_runs SET status='blocked', finished_at=now(), error=$2 WHERE id=$1", cr,
+                                   {"message": f"Bloqueado: depende de {', '.join(missing)}, que não está nesta execução",
+                                    "blocked_by": missing, "cause": "dependency"})
+                continue
             await queue.enqueue(conn, kind="agent_session" if effective == "agent" else "case_run", target="runner",
                                 project_id=p["project_id"], execution_id=eid, priority=priority,
                                 requires=_requires(c, effective, app_type) + (["user_browser"] if bmode in ("profile", "attach") else []),
@@ -151,7 +164,11 @@ async def start_execution(ctx: Ctx, *, plan_id: int, version_id: int | None = No
                                          "input_mode": input_mode,
                                          "browser_mode": bmode,
                                          "security_active": bool(env and env["security_active"] and not str(env["kind"]).startswith("prod")),
-                                         "bypass_secret_id": bypass_secret})
+                                         # relógio e Math.random controlados (apps que usam data atual/aleatoriedade): repetível
+                                         "browser": {k: v for k, v in (prof.get("browser") or {}).items()
+                                                     if k in ("viewport", "timezone", "clock", "random_seed") and v},
+                                         "bypass_secret_id": bypass_secret,
+                                         **({"after": [cr_ids[d] for d in deps], "depends_on": deps} if deps else {})})
     if temp:
         ephemeral.put(eid, temp)          # só em memória do servidor: nunca vai ao cofre, banco, log ou disco
     await record(ctx, action="executions.started", target_kind="execution", target_id=code, project_id=p["project_id"],
@@ -196,7 +213,7 @@ async def executions_list(ctx: Ctx, project_id: int | None = None, status: str |
     scope = ctx.principal.project_scope
     async with connection() as conn:
         return rows(await conn.fetch(
-            """SELECT e.id, e.code, p.key project_key, p.name project, pl.name plan, v.label version, e.mode, e.input_mode, e.pair_id, e.trigger, e.trigger_ref,
+            """SELECT e.id, e.code, e.project_id, e.plan_id, p.key project_key, p.name project, pl.name plan, v.label version, e.mode, e.input_mode, e.pair_id, e.trigger, e.trigger_ref,
                       e.status, e.summary, e.test_types, e.build_label, e.queued_at, e.started_at, e.finished_at,
                       extract(epoch FROM (coalesce(e.finished_at, now()) - e.started_at))::int duration_s
                FROM run.executions e JOIN core.projects p ON p.id=e.project_id
@@ -384,6 +401,8 @@ async def handle_runner_event(machine_id: int, ev: dict[str, Any]) -> dict:
             await record_case_result(conn, dict(cr), status, ev.get("error"))
             await queue.enqueue(conn, kind="verdict", payload={"case_run_id": cr_id}, project_id=cr["project_id"],
                                 execution_id=cr["execution_id"], priority=70)
+            if status != "passed":
+                await block_dependents(conn, cr_id, cr["case_code"], status, (ev.get("error") or {}).get("message"))
             await _maybe_finalize(conn, cr["execution_id"])
         elif t == "evidence" and cr:
             await conn.execute("INSERT INTO run.evidences (case_run_id, execution_id, kind, path, size_bytes, sha256) VALUES ($1,$2,$3,$4,$5,$6)",
@@ -487,3 +506,23 @@ async def write_report(execution_id: int) -> str:
     (d / "junit.xml").write_text(f'<?xml version="1.0" encoding="UTF-8"?><testsuite name="{escape(e["code"])}" tests="{len(cases)}" '
                                  f'failures="{s.get("failed", 0) + s.get("regression", 0)}">{tc}</testsuite>', encoding="utf-8")
     return str(d)
+
+
+async def block_dependents(conn, cr_id: int, code: str, status: str, message: str | None) -> int:
+    """Pré-requisito não passou: os casos que dependem dele (e os que dependem desses) ficam BLOQUEADOS com a causa
+    real — qual caso falhou e por quê — em vez de rodar sem o cenário pronto ou aparecer como "precisa de IA"."""
+    n, frontier = 0, [(cr_id, code, status, message)]
+    while frontier:
+        pid, pcode, pst, pmsg = frontier.pop()
+        jobs = await conn.fetch("""SELECT j.id, (j.payload->>'case_run_id')::bigint cr, j.payload->>'case_code' code FROM run.jobs j
+                                   WHERE j.status='ready' AND j.payload ? 'after' AND j.payload->'after' @> to_jsonb(ARRAY[$1::bigint])""", pid)
+        for j in jobs:
+            why = {"failed": "falhou", "error": "deu erro", "blocked": "está bloqueado", "aborted": "foi interrompido",
+                   "skipped": "foi pulado"}.get(pst, pst)
+            msg = f"Bloqueado: o pré-requisito {pcode} {why}" + (f" — {pmsg[:300]}" if pmsg else "")
+            await conn.execute("UPDATE run.jobs SET status='done', finished_at=now(), last_error=$2 WHERE id=$1", j["id"], msg)
+            await conn.execute("UPDATE run.case_runs SET status='blocked', finished_at=now(), error=$2 WHERE id=$1 AND status='queued'",
+                               j["cr"], {"message": msg, "blocked_by": [pcode], "cause": "dependency"})
+            n += 1
+            frontier.append((j["cr"], j["code"], "blocked", None))
+    return n

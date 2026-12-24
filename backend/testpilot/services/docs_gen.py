@@ -47,6 +47,12 @@ async def collect_facts(conn, project_id: int) -> dict:
         """SELECT s.name tela, s.route, array_agg(o.label ORDER BY o.tab_index NULLS LAST) FILTER (WHERE o.label IS NOT NULL) campos
            FROM map.screens s LEFT JOIN map.objects o ON o.screen_id=s.id WHERE s.project_id=$1 AND NOT s.out_of_scope
            GROUP BY s.id ORDER BY s.name LIMIT 80""", project_id)]
+    # o que os documentos enviados dizem (trecho inicial de cada fonte não gerada): base para objetivo, atores e fluxos
+    facts["documentos"] = [dict(r) for r in await conn.fetch(
+        """SELECT s.title, s.kind, left(string_agg(c.content, E'\n' ORDER BY c.id), 6000) trecho
+           FROM kb.sources s JOIN kb.chunks c ON c.source_id=s.id
+           WHERE s.project_id=$1 AND NOT coalesce(s.generated, false) AND s.status='ready'
+           GROUP BY s.id, s.title, s.kind ORDER BY s.id LIMIT 25""", project_id)]
     facts["bpmn"] = [dict(r) for r in await conn.fetch(
         "SELECT DISTINCT ON (process_key) process_key, name, version FROM kb.bpm_processes WHERE project_id=$1 ORDER BY process_key, version DESC",
         project_id)]
@@ -94,7 +100,10 @@ def pdd_heuristic(f: dict) -> str:
                             ", ".join((c.get("options") or [])[:8])] for n, c in t["campos"].items()]))
         if t.get("botoes"):
             out.append("Ações: " + ", ".join(t["botoes"][:20]) + "\n")
-    out += ["## 6. Pontos a confirmar",
+    if f.get("documentos"):
+        out += ["## 6. Fontes consideradas", _table(["Fonte", "Tipo", "Resumo (início do documento)"],
+                [[d["title"], d["kind"], " ".join((d["trecho"] or "").split())[:260] + "…"] for d in f["documentos"]])]
+    out += ["## 7. Pontos a confirmar",
             "- Regras sem evidência no código ou nas telas foram mantidas como estão nas fontes.",
             "- Campos vistos só em parte do fluxo podem ter obrigatoriedade condicional."]
     return "\n".join(out)
@@ -210,7 +219,9 @@ async def ensure_docs(project_id: int) -> None:
     async with connection() as conn:
         have = {r["kind"] for r in await conn.fetch("SELECT DISTINCT kind FROM kb.sources WHERE project_id=$1 AND kind IN ('pdd','sdd')", project_id)}
         missing = [k for k in ("pdd", "sdd") if k not in have]
-        if missing:
+        pending = await conn.fetchval("""SELECT count(*) FROM run.jobs WHERE kind='generate_docs' AND project_id=$1
+                                        AND status IN ('ready','leased')""", project_id)
+        if missing and not pending:
             await queue.enqueue(conn, kind="generate_docs", payload={"project_id": project_id, "kinds": missing}, project_id=project_id,
                                 priority=40)
 
@@ -282,3 +293,76 @@ async def contracts_delete(ctx: Ctx, contract_id: int) -> dict:
         ctx.require_project(pid)
         await conn.execute("DELETE FROM kb.field_contracts WHERE id=$1", contract_id)
     return {"ok": True}
+
+
+
+# ---------------- exportação (.md / .docx) ----------------
+def markdown_to_docx(md: str) -> bytes:
+    """Markdown do PDD/SDD → Word: títulos, parágrafos, listas, tabelas e código. Diagramas Mermaid vão como texto
+    (o Word não desenha Mermaid; a prévia no app desenha)."""
+    import io as _io
+    import re as _re
+    import docx
+    d = docx.Document()
+    lines = md.replace("\r\n", "\n").split("\n")
+    i = 0
+
+    def runs(par, text):
+        for part in _re.split(r"(\*\*[^*]+\*\*|`[^`]+`|_[^_\s][^_]*_)", text):
+            if not part:
+                continue
+            if part.startswith("**"):
+                par.add_run(part[2:-2]).bold = True
+            elif part.startswith("`"):
+                r = par.add_run(part[1:-1]); r.font.name = "Consolas"
+            elif part.startswith("_") and part.endswith("_"):
+                par.add_run(part[1:-1]).italic = True
+            else:
+                par.add_run(part)
+    while i < len(lines):
+        l = lines[i]
+        if l.startswith("```"):
+            lang = l[3:].strip(); buf = []; i += 1
+            while i < len(lines) and not lines[i].startswith("```"):
+                buf.append(lines[i]); i += 1
+            i += 1
+            if lang == "mermaid":
+                d.add_paragraph("Diagrama (Mermaid — veja desenhado na prévia do Provixa.IA):").italic = True
+            p = d.add_paragraph(); r = p.add_run("\n".join(buf)); r.font.name = "Consolas"
+            continue
+        m = _re.match(r"^(#{1,6})\s+(.*)$", l)
+        if m:
+            d.add_heading(m.group(2).replace("**", ""), level=min(4, len(m.group(1)) - 1 if len(m.group(1)) > 1 else 0)); i += 1; continue
+        if l.startswith("|") and i + 1 < len(lines) and _re.match(r"^\|?\s*:?-{2,}", lines[i + 1]):
+            cells = lambda s: [c.strip().replace("\\|", "|") for c in _re.split(r"(?<!\\)\|", s.strip().strip("|"))]  # noqa: E731
+            head = cells(l); i += 2; body = []
+            while i < len(lines) and lines[i].startswith("|"):
+                body.append(cells(lines[i])); i += 1
+            t = d.add_table(rows=1, cols=len(head)); t.style = "Table Grid"
+            for n, c in enumerate(head):
+                t.rows[0].cells[n].text = c.replace("**", "")
+                for r in t.rows[0].cells[n].paragraphs[0].runs:
+                    r.bold = True
+            for row in body:
+                cs = t.add_row().cells
+                for n in range(len(head)):
+                    cs[n].text = (row[n] if n < len(row) else "").replace("**", "")
+            continue
+        m = _re.match(r"^\s*([-*+]|\d+[.)])\s+(.*)$", l)
+        if m:
+            runs(d.add_paragraph(style="List Number" if m.group(1)[0].isdigit() else "List Bullet"), m.group(2)); i += 1; continue
+        if l.strip() in ("---", "***"):
+            i += 1; continue
+        if l.strip():
+            runs(d.add_paragraph(), l.lstrip("> "))
+        i += 1
+    buf = _io.BytesIO(); d.save(buf)
+    return buf.getvalue()
+
+
+async def doc_export(source_id: int) -> tuple[str, str, bytes]:
+    async with connection() as conn:
+        s = await conn.fetchrow("SELECT project_id, kind, title, file_path FROM kb.sources WHERE id=$1 AND kind IN ('pdd','sdd')", source_id)
+    if not s or not s["file_path"] or not Path(s["file_path"]).exists():
+        raise NotFound("doc_not_found", "Documento não encontrado")
+    return s["file_path"], str(s["project_id"]), Path(s["file_path"]).read_bytes()

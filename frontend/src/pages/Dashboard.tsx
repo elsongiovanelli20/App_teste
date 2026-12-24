@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { fmtDate, fmtDur, planLabel } from "../api";
-import { Card, Icon, Kpi, Page, ProjectCard, Status, appTypeLabel, useApp, useCap } from "../ui";
+import { Card, Icon, Kpi, Page, ProjectCard, Status, appTypeLabel, useApp, useCap, openRoute } from "../ui";
 import { AddSources, EditProject, GitContent, NewProject } from "./Knowledge";
 import { GeneratePlan, openPlan } from "./Plans";
 import { openExecution } from "./Runs";
@@ -55,7 +55,7 @@ export function Dashboard() {
         <Kpi label="Testes instáveis" value={s?.flaky ?? 0} detail="passam e falham sem mudança" />
       </section>
       <FirstSteps sources={srcs.data?.length ?? 0} plans={plans.data ?? []} machines={machines.data ?? []} executions={ex.data?.length ?? 0}
-        actions={{ sources: () => P.sources(proj), gen: P.gen, plans: () => { location.hash = "#/planos"; },
+        actions={{ sources: () => P.sources(proj), gen: P.gen, plans: () => openRoute("#/planos", "Planos de teste"),
           machine: () => panel({ title: "Cadastrar máquina de execução", width: "md", href: "#/config/maquinas", body: <MachineEnroll onDone={() => machines.reload()} /> }) }} />
       <div className="row">
         <Card title="Execuções recentes" actions={<a href="#/execucoes">Ver todas</a>} style={{ flex: "2 1 560px" }}>

@@ -101,7 +101,7 @@ FIELD_RULES = [
     (r"data (do|da|de) (ocorr|sinistro|evento|acidente)|data do fato|^data$", "data_ocorrido"), (r"\bhora", "hora"),
     (r"valor|preço|preco|or[cç]amento|franquia", "valor"), (r"quilometr|\bkm\b", "km"),
     (r"\bmarca\b|fabricante", "marca"), (r"\bmodelo\b", "modelo"), (r"\bano\b", "ano"),
-    (r"primeiro nome", "primeiro_nome"), (r"sobrenome", "sobrenome"), (r"nome", "nome"),
+    (r"primeiro nome", "primeiro_nome"), (r"sobrenome", "sobrenome"), (r"nome|titular|segurad[oa]|condutor|comunicante|respons[aá]vel", "nome"),
     (r"cidade|munic[ií]pio", "cidade"), (r"\buf\b|estado", "uf"), (r"logradouro|endere[cç]o|\brua\b", "logradouro"),
     (r"n[uú]mero|^n[ºo°]\b", "numero"), (r"bairro", "bairro"), (r"complemento", "complemento"),
 ]

@@ -65,7 +65,8 @@ def test_repo_url_and_branch_accept_normal():
     for u in ("https://github.com/org/app.git", "git@github.com:org/app.git", "ssh://git@host/org/app.git", r"D:\repos\app"):
         assert validate_repo_url(u) == u
     assert validate_branch("feature/JIRA-12_novo") == "feature/JIRA-12_novo"
-    for b in ("--upload-pack=x", "a..b", "", "x y"):
+    assert validate_branch("") == ""          # vazio = branch padrão do repositório (o clone não recebe --branch)
+    for b in ("--upload-pack=x", "a..b", "x y", "-b"):
         with pytest.raises(AppError):
             validate_branch(b)
 
@@ -285,3 +286,12 @@ async def test_agents_setting_seeded(db):
     async with connection() as conn:
         v = await conn.fetchval("SELECT value FROM core.settings WHERE key='agents'")
     assert v["engine"] == "builtin" and v["max_minutes"] == 45
+
+
+def test_markdown_to_docx_renders_tables_and_lists():
+    from testpilot.services.docs_gen import markdown_to_docx
+    import io, docx
+    data = markdown_to_docx("# PDD\n\n## Regras\n\n| Código | Regra |\n|---|---|\n| RN-01 | Placa \\| Mercosul |\n\n- item **um**\n1. passo\n\n```mermaid\nflowchart LR\nA-->B\n```\n")
+    d = docx.Document(io.BytesIO(data))
+    assert d.tables and d.tables[0].rows[1].cells[1].text == "Placa | Mercosul"
+    assert any("item um" in p.text for p in d.paragraphs)

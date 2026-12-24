@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { api, fileUrl, fmtDate, openProtected } from "../api";
-import { Card, Chip, Icon, Modal, Page, Status, useAction, useApp, useCap } from "../ui";
+import { api, downloadProtected, fileUrl, fmtDate, openProtected } from "../api";
+import { Markdown } from "../markdown";
+import { Card, Chip, FileOrText, Icon, Modal, Page, Status, useAction, useApp, useCap } from "../ui";
 import { GeneratePlan } from "./Plans";
 
 const KINDS: [string, string, string][] = [
@@ -32,6 +33,7 @@ export function AddSources({ projectId, onAdded }: { projectId: number; onAdded?
   const { panel, has } = useApp();
   const { busy, run } = useAction();
   const [txt, setTxt] = useState<{ title: string; content: string; kind: string } | null>(null);
+  const [kfile, setKfile] = useState<File | null>(null);
   const [drag, setDrag] = useState(false);
   const upload = async (files: FileList | null, kind?: string) => {
     if (!files) return;
@@ -56,14 +58,18 @@ export function AddSources({ projectId, onAdded }: { projectId: number; onAdded?
         <Icon name="git" />Conectar repositório Git</button>}
       {has("bpm") && <button className="btn" onClick={() => panel({ title: "Importar processo BPMN", width: "xl", href: "#/bpm", body: <BpmContent /> })}><Icon name="flow" />Importar BPMN</button>}
     </div>
-    {txt && <Modal title={`Adicionar: ${txt.title}`} onClose={() => setTxt(null)}>
-      <p className="sub" style={{ margin: 0 }}>Cole o texto ou envie o arquivo. Para planos e histórias, use códigos como AC-1, RN-22, REQ-030 e passos como “preencher "Campo" com "valor"”.</p>
-      <label className="f">Título<input value={txt.title} onChange={e => setTxt({ ...txt, title: e.target.value })} /></label>
-      <label className="f">Conteúdo<textarea rows={12} value={txt.content} onChange={e => setTxt({ ...txt, content: e.target.value })} /></label>
-      <div className="inline"><button className="btn p" disabled={busy || !txt.content.trim()} onClick={async () => {
-        await run(() => api.cap("sources.add_text", { project_id: projectId, title: txt.title, content: txt.content, kind: txt.kind }), "Fonte enviada"); setTxt(null); onAdded?.();
-      }}>Enviar texto</button>
-        <label className="btn">Enviar arquivo<input type="file" className="sr" onChange={e => { upload(e.target.files, txt.kind); setTxt(null); }} /></label></div>
+    {txt && <Modal title={`Adicionar: ${KINDS.find(k => k[0] === txt.kind)?.[1] ?? txt.title}`} onClose={() => { setTxt(null); setKfile(null); }}>
+      <p className="sub" style={{ margin: 0 }}>{KINDS.find(k => k[0] === txt.kind)?.[2]}. Para planos e histórias, use códigos como AC-1, RN-22, REQ-030 e passos como “preencher "Campo" com "valor"”.</p>
+      <label className="f">Título da fonte<input value={txt.title} onChange={e => setTxt({ ...txt, title: e.target.value })} /></label>
+      <FileOrText file={kfile} onFile={setKfile} text={txt.content} onText={t => setTxt({ ...txt, content: t })}
+        accept={txt.kind === "bpmn" ? ".bpmn,.xml" : txt.kind === "video" ? "video/*" : txt.kind === "screenshot" ? "image/*" : undefined}
+        allowText={!["video", "screenshot"].includes(txt.kind)} hint="PDF, DOCX, XLSX, MD, TXT, imagens, vídeos, BPMN…" mono={txt.kind === "bpmn"} />
+      <div className="inline"><button className="btn p" disabled={busy || (!kfile && !txt.content.trim())} onClick={async () => {
+        if (kfile) { const dt = new DataTransfer(); dt.items.add(kfile); await upload(dt.files, txt.kind); }
+        else { await run(() => api.cap("sources.add_text", { project_id: projectId, title: txt.title, content: txt.content, kind: txt.kind }), "Fonte enviada"); onAdded?.(); }
+        setTxt(null); setKfile(null);
+      }}><Icon name="upload" />{busy ? "Enviando…" : "Adicionar fonte"}</button>
+        <button className="btn ghost" onClick={() => { setTxt(null); setKfile(null); }}>Cancelar</button></div>
     </Modal>}
   </div>;
 }
@@ -90,6 +96,7 @@ export function Sources() {
           </Card>
         </div>
         <aside className="stack" style={{ flex: "1 1 320px" }}>
+          <DocsCard projectId={projectId!} />
           <Card title="O que a IA entendeu" className="ai">
             <div className="inline">{Object.entries(ks.data?.counts ?? {}).map(([k, v]) => <Chip key={k} kind="info">{String(v)} {k === "requirement" ? "requisitos" : k === "business_rule" ? "regras" : "critérios"}</Chip>)}</div>
             <div className="stack" style={{ marginTop: 10, maxHeight: 260, overflow: "auto" }}>
@@ -115,18 +122,33 @@ export function GitContent() {
   const { projectId } = useApp();
   const { busy, run } = useAction();
   const an = useCap(projectId ? "git.analysis" : null, { project_id: projectId }, { poll: 8000, deps: [projectId] });
-  const [f, setF] = useState({ url: "", branch: "develop", auth_ref: "" });
+  const [f, setF] = useState({ url: "", branch: "", auth_ref: "" });
+  const [test, setTest] = useState<any>(null);
+  const [testing, setTesting] = useState(false);
   const d = an.data;
+  const doTest = async () => {
+    setTesting(true); setTest(null);
+    try { const r = await api.cap("git.test", { url: f.url, auth_ref: f.auth_ref || null }); setTest(r); if (r.ok && !f.branch) setF(x => ({ ...x, branch: "" })); }
+    catch (e: any) { setTest({ ok: false, error: e.message }); } finally { setTesting(false); }
+  };
   if (!projectId) return <div className="msg info">Escolha um projeto.</div>;
   return <div className="stack">
     <div className="row">
       <Card title="Conexão com o repositório" style={{ flex: "1 1 340px" }}>
         <div className="stack">
           <label className="f">URL do Git (GitLab, GitHub, Azure DevOps, Bitbucket ou caminho local)<input className="mono" value={f.url} onChange={e => setF({ ...f, url: e.target.value })} placeholder={d?.repo?.url ?? "https://git.empresa.local/app.git"} /></label>
-          <label className="f">Branch<input value={f.branch} onChange={e => setF({ ...f, branch: e.target.value })} /></label>
-          <label className="f">Token (referência no cofre, opcional)<input className="mono" value={f.auth_ref} onChange={e => setF({ ...f, auth_ref: e.target.value })} placeholder="cofre://git/token" /></label>
-          <button className="btn p" disabled={busy || !f.url} onClick={async () => { await run(() => api.cap("git.connect", { project_id: projectId, url: f.url, branch: f.branch, auth_ref: f.auth_ref || null }), "Repositório conectado; análise na fila"); an.reload(); }}>{d?.repo ? "Salvar e reanalisar" : "Conectar e analisar"}</button>
-          {d?.repo && <div className="sub">Último sync {fmtDate(d.repo.last_synced_at)} · commit <span className="mono">{d.repo.last_commit?.slice(0, 7) ?? "—"}</span></div>}
+          <label className="f">Token (referência no cofre, só para repositório privado)<input className="mono" value={f.auth_ref} onChange={e => setF({ ...f, auth_ref: e.target.value })} placeholder="cofre://git/token" /></label>
+          <button className="btn" disabled={testing || !f.url} onClick={doTest}>{testing ? "Testando…" : "Testar conexão"}</button>
+          {test && (test.ok ? <div className="msg ok">Conectou. Branch padrão: <b>{test.default_branch ?? "—"}</b> · {test.branches.length} branch(es).</div>
+            : <div className="msg bad" style={{ whiteSpace: "pre-wrap" }}>{test.error}</div>)}
+          <label className="f">Branch (vazio = padrão do repositório)
+            {test?.ok && test.branches.length ? <select value={f.branch} onChange={e => setF({ ...f, branch: e.target.value })}>
+              <option value="">Padrão ({test.default_branch})</option>{test.branches.map((b: string) => <option key={b} value={b}>{b}</option>)}</select>
+              : <input value={f.branch} onChange={e => setF({ ...f, branch: e.target.value })} placeholder="main, develop… (vazio = padrão)" />}</label>
+          <button className="btn p" disabled={busy || !f.url} onClick={async () => { await run(() => api.cap("git.connect", { project_id: projectId, url: f.url, branch: f.branch, auth_ref: f.auth_ref || null }), "Repositório conectado; clonagem e análise na fila"); an.reload(); }}>{d?.repo ? "Salvar e reanalisar" : "Conectar e analisar"}</button>
+          {d?.repo?.stack?.error && <div className="msg bad" style={{ whiteSpace: "pre-wrap" }}><b>A última clonagem falhou:</b> {d.repo.stack.error}</div>}
+          {d?.repo && <div className="sub">{d.repo.url} · branch {d.repo.stack?.branch ?? (d.repo.branch || "padrão")} · último sync {d.repo.last_synced_at ? fmtDate(d.repo.last_synced_at) : "ainda não"} · commit <span className="mono">{d.repo.last_commit?.slice(0, 7) ?? "—"}</span></div>}
+          <div className="sub">Além do código, a documentação do repositório (README, docs/*.md, .feature, BPMN, OpenAPI) entra como fonte para a IA.</div>
           <div className="sub">Webhook para disparar testes a cada push/PR: <span className="mono">POST /api/hooks/git/&lt;CHAVE-DO-PROJETO&gt;</span></div>
         </div>
       </Card>
@@ -185,14 +207,31 @@ export function BpmContent() {
   const { projectId } = useApp();
   const { busy, run } = useAction();
   const [xml, setXml] = useState("");
+  const [bfile, setBfile] = useState<File | null>(null);
+  const setBpmFile = async (f: File | null) => { setBfile(f); setXml(f ? await f.text() : ""); };
+  // prévia antes de importar: o arquivo é BPMN válido? quantas tarefas, gateways e raias?
+  const pv = (() => {
+    if (!xml.trim()) return null;
+    try {
+      const d = new DOMParser().parseFromString(xml, "application/xml");
+      if (d.getElementsByTagName("parsererror").length) return { error: "O conteúdo não é um XML válido." };
+      const n = (t: string) => d.getElementsByTagNameNS("*", t).length;
+      const procs = Array.from(d.getElementsByTagNameNS("*", "process")).map(p => p.getAttribute("name") || p.getAttribute("id"));
+      if (!procs.length) return { error: "Não encontrei <process> no arquivo: é um BPMN 2.0?" };
+      return { procs, tasks: n("task") + n("userTask") + n("serviceTask") + n("scriptTask") + n("manualTask") + n("businessRuleTask") + n("sendTask") + n("receiveTask") + n("callActivity"),
+        gateways: n("exclusiveGateway") + n("parallelGateway") + n("inclusiveGateway") + n("eventBasedGateway"), lanes: n("lane"), events: n("startEvent") + n("endEvent") + n("intermediateCatchEvent") + n("boundaryEvent") };
+    } catch { return { error: "Não foi possível ler o arquivo." }; }
+  })();
   const [paths, setPaths] = useState<any>(null);
   return <div className="stack">
     <div className="row">
       <Card title="Importar BPMN" style={{ flex: "1 1 360px" }}>
         <div className="stack">
-          <label className="btn">Escolher arquivo .bpmn<input type="file" accept=".bpmn,.xml" className="sr" onChange={async e => { const f = e.target.files?.[0]; if (f) setXml(await f.text()); }} /></label>
-          <label className="f">ou cole o XML<textarea rows={8} className="mono" value={xml} onChange={e => setXml(e.target.value)} /></label>
-          <button className="btn p" disabled={busy || !xml} onClick={async () => {
+          <FileOrText file={bfile} onFile={setBpmFile} text={bfile ? "" : xml} onText={setXml} accept=".bpmn,.xml" mono rows={8}
+            hint="BPMN 2.0 (.bpmn ou .xml) exportado do Camunda, Bizagi, Pega, Bonita, jBPM, Flowable…" textLabel="XML do processo" textPlaceholder='<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL">…' />
+          {pv && ("error" in pv ? <div className="msg bad">{pv.error}</div>
+            : <div className="msg ok"><b>{pv.procs.join(", ")}</b> · {pv.tasks} tarefas · {pv.gateways} gateways · {pv.events} eventos{pv.lanes ? ` · ${pv.lanes} raias` : ""}</div>)}
+          <button className="btn p" disabled={busy || !xml || !!(pv && "error" in pv)} onClick={async () => {
             const r = await run(() => api.cap("bpm.import_bpmn", { project_id: projectId, bpmn_xml: xml }), "Processo importado");
             if (r) setPaths({ ...(await api.cap("bpm.paths", { process_id: r.process_id })), meta: r });
           }}>Importar e calcular caminhos</button>
@@ -287,5 +326,43 @@ export function EditProject({ projectId }: { projectId: number }) {
       </div>
     </Card>
     <EnvCard projectId={projectId} />
+  </div>;
+}
+
+
+/** PDD (negócio) e SDD (técnico): gerados pelas fontes quando o projeto não os tem; prévia com diagramas e download. */
+export function DocsCard({ projectId }: { projectId: number }) {
+  const { panel, toast, can } = useApp();
+  const { busy, run } = useAction();
+  const docs = useCap<any[]>("docs.list", { project_id: projectId }, { poll: 6000, deps: [projectId] });
+  const latest = (k: string) => (docs.data ?? []).find(d => d.kind === k);
+  const open = (d: any) => panel({ title: d.title, width: "xl", body: <DocPreview id={d.id} /> });
+  const gen = async (kinds: string[]) => { await run(() => api.cap("docs.generate", { project_id: projectId, kinds }), "Gerando em segundo plano — aparece aqui quando terminar"); docs.reload(); };
+  return <Card title="PDD e SDD" actions={can("sources.write") ? <button className="btn sm" disabled={busy} onClick={() => gen(["pdd", "sdd"])}><Icon name="spark" size={14} />Gerar / atualizar</button> : undefined}>
+    <p className="sub" style={{ marginTop: 0 }}>Se as fontes não trazem PDD (processo/negócio) e SDD (solução/técnico), o Provixa.IA gera os dois a partir de documentos, requisitos, telas, código e BPMN. Eles viram o parâmetro de regressão.</p>
+    <div className="stack">{(["pdd", "sdd"] as const).map(k => { const d = latest(k); return <div key={k} className="card pad stack" style={{ gap: 6 }}>
+      <div className="inline"><b>{k === "pdd" ? "PDD · processo e regras" : "SDD · solução técnica"}</b>{d && <Chip kind={d.generated ? "info" : "ok"}>{d.generated ? `gerado · ${d.ai_provider === "heuristic" ? "sem IA" : d.ai_provider}` : "enviado"}</Chip>}</div>
+      {d ? <><span className="sub" style={{ margin: 0 }}>{d.title} · {fmtDate(d.created_at)}</span>
+        <div className="inline"><button className="btn sm p" onClick={() => open(d)}><Icon name="eye" size={14} />Visualizar</button>
+          {d.generated && <><button className="btn sm" onClick={() => downloadProtected(`/api/docs/${d.id}.docx`).catch(e => toast(e.message, true))}><Icon name="download" size={14} />Word</button>
+            <button className="btn sm" onClick={() => downloadProtected(`/api/docs/${d.id}.md`).catch(e => toast(e.message, true))}><Icon name="download" size={14} />Markdown</button></>}</div></>
+        : <span className="sub" style={{ margin: 0 }}>Ainda não existe. {can("sources.write") && <button className="btn sm" disabled={busy} onClick={() => gen([k])}>Gerar agora</button>}</span>}
+    </div>; })}</div>
+    {(docs.data ?? []).length > 2 && <details style={{ marginTop: 8 }}><summary className="sub" style={{ cursor: "pointer" }}>Versões anteriores ({(docs.data ?? []).length - 2})</summary>
+      <div className="stack" style={{ marginTop: 6 }}>{(docs.data ?? []).filter(d => d !== latest(d.kind)).map(d => <button key={d.id} className="btn sm ghost" style={{ justifyContent: "flex-start" }} onClick={() => open(d)}>{d.title}</button>)}</div></details>}
+  </Card>;
+}
+
+function DocPreview({ id }: { id: number }) {
+  const { toast } = useApp();
+  const r = useCap<any>("docs.read", { source_id: id }, { deps: [id] });
+  if (r.error) return <div className="msg bad">{r.error.message}</div>;
+  if (!r.data) return <div className="skel" style={{ height: 300 }} />;
+  if (!r.data.markdown) return <div className="msg info">Documento enviado pelo time (não gerado): abra pela lista de fontes.</div>;
+  return <div className="stack">
+    <div className="inline"><button className="btn sm" onClick={() => downloadProtected(`/api/docs/${id}.docx`).catch(e => toast(e.message, true))}><Icon name="download" size={14} />Baixar Word (.docx)</button>
+      <button className="btn sm" onClick={() => downloadProtected(`/api/docs/${id}.md`).catch(e => toast(e.message, true))}><Icon name="download" size={14} />Baixar Markdown</button>
+      <button className="btn sm ghost" onClick={() => window.print()}>Imprimir / PDF</button></div>
+    <article className="card pad doc-preview"><Markdown text={r.data.markdown} /></article>
   </div>;
 }

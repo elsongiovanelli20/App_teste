@@ -4,6 +4,8 @@ openai_compatible cobre OpenAI, Ollama, vLLM, LM Studio, llama.cpp server e qual
 """
 from __future__ import annotations
 
+import asyncio
+import os
 import json
 import re
 import time
@@ -44,10 +46,23 @@ def _reasoning_model(model: str) -> bool:
     return m.startswith(("gpt-5", "o1", "o3", "o4"))
 
 
+# IA local (Ollama na CPU) responde em 1-2 min e não aguenta pedidos em paralelo: fila de 1 e prazo maior.
+# Nuvem: 120 s, em paralelo. TP_AI_LOCAL_TIMEOUT_S / TP_AI_LOCAL_CONCURRENCY ajustam.
+LOCAL_TIMEOUT_S = float(os.environ.get("TP_AI_LOCAL_TIMEOUT_S", "420"))
+_local_sem: asyncio.Semaphore | None = None
+
+
+def _local_gate() -> asyncio.Semaphore:
+    global _local_sem
+    if _local_sem is None:
+        _local_sem = asyncio.Semaphore(int(os.environ.get("TP_AI_LOCAL_CONCURRENCY", "1")))
+    return _local_sem
+
+
 async def _call(vendor: str, base_url: str, api_key: str | None, model: str, system: str, prompt: str,
-                max_tokens: int = 4000) -> AIResult:
+                max_tokens: int = 4000, timeout: float = 120) -> AIResult:
     t0 = time.perf_counter()
-    async with httpx.AsyncClient(timeout=120) as http:
+    async with httpx.AsyncClient(timeout=timeout) as http:
         if vendor in ("openai_compatible", "azure_openai"):
             headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
             if vendor == "azure_openai":
@@ -153,7 +168,11 @@ async def complete(task: str, system: str, prompt: str, *, project_id: int | Non
             p = mask_pii(prompt) if masked else prompt
             key = await secret_value(conn, secret_id) if secret_id else None
             try:
-                res = await _call(vendor, base, key, model, system, p)
+                if is_cloud:
+                    res = await _call(vendor, base, key, model, system, p)
+                else:
+                    async with _local_gate():
+                        res = await _call(vendor, base, key, model, system, p, max_tokens=1500, timeout=LOCAL_TIMEOUT_S)
                 res.provider = code
                 guard.record_result(code, True, gcfg)
                 g = guard.grounding(res.text, ground_facts) if ground_facts else None
@@ -172,7 +191,8 @@ async def complete(task: str, system: str, prompt: str, *, project_id: int | Non
             except Exception as e:  # noqa: BLE001
                 guard.record_result(code, False, gcfg)
                 await conn.execute("INSERT INTO ai.calls (provider, model, task, project_id, ok, error, masked, prompt_hash)"
-                                   " VALUES ($1,$2,$3,$4,false,$5,$6,$7)", code, model, task, project_id, str(e)[:500], masked, h)
+                                   " VALUES ($1,$2,$3,$4,false,$5,$6,$7)", code, model, task, project_id,
+                                   (f"{type(e).__name__}: {e}" if str(e) else type(e).__name__)[:500], masked, h)
     return None
 
 

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api, fileUrl, fmtDate, fmtDur, openProtected, planLabel } from "../api";
 import { FailureClusters } from "./Triage";
 import { ExecutionView } from "./Run";
-import { Card, Chip, ExportButtons, Kpi, Modal, Page, Status, useAction, useApp, useCap, askText } from "../ui";
+import { Card, Chip, ExportButtons, Kpi, Modal, Page, Status, useAction, useApp, useCap, askText, openRoute } from "../ui";
 
 // Detalhe da execução no painel lateral
 export function openExecution(panel: (p: any) => void, id: number, code?: string) {
@@ -50,7 +50,7 @@ export function ExecutionDetail({ id }: { id: number }) {
         setGate(await run(() => api.cap("gates.evaluate", { project_id: d.project_id, ref_kind: "story", ref_key: story || d.code, execution_id: d.id, story_key: story || null })));
       }}>Avaliar entrega</button>}
       {!done && can("executions.run") && <button className="btn danger" onClick={() => run(() => api.cap("executions.abort", { execution_id: d.id }), "Execução interrompida")}>Interromper</button>}
-      {done && (s.failed || s.regression) ? <button className="btn p" disabled={busy} onClick={async () => { const r = await run(() => api.cap("executions.rerun", { execution_id: d.id })); if (r) location.hash = `#/execucoes/${r.execution_id}`; }}>Reexecutar falhas</button> : null}
+      {done && (s.failed || s.regression) ? <button className="btn p" disabled={busy} onClick={async () => { const r = await run(() => api.cap("executions.rerun", { execution_id: d.id })); if (r) openRoute(`#/execucoes/${r.execution_id}`, "Execução"); }}>Reexecutar falhas</button> : null}
     </>}>
     <section className="grid g6">
       <Kpi label="Status" value={<Status s={d.status} />} />

@@ -11,6 +11,13 @@ function Test-Port([int]$p) { try { $c = New-Object Net.Sockets.TcpClient; $c.Co
 $vpy = "$Install\venv\Scripts\python.exe"
 
 if (-not (Test-Port ([int]$cfg.TP_PG_PORT))) {
+    # desligamento brusco deixa um postmaster.pid velho: se o PID não é de um postgres vivo, o arquivo é removido
+    $pidFile = "$Data\pgdata\postmaster.pid"
+    if (Test-Path $pidFile) {
+        $old = [int]((Get-Content $pidFile -TotalCount 1) -as [int])
+        $p = if ($old) { Get-Process -Id $old -ErrorAction SilentlyContinue } else { $null }
+        if (-not $p -or $p.ProcessName -notmatch "postgres") { Remove-Item $pidFile -Force -ErrorAction SilentlyContinue }
+    }
     Start-Process -FilePath "$($cfg.TP_PG_BIN)\pg_ctl.exe" -ArgumentList "-D `"$Data\pgdata`" -l `"$Data\logs\postgres.log`" -o `"-p $($cfg.TP_PG_PORT) -c listen_addresses=127.0.0.1`" start" -WindowStyle Hidden
     for ($i = 0; $i -lt 60 -and -not (Test-Port ([int]$cfg.TP_PG_PORT)); $i++) { Start-Sleep 1 }
 }

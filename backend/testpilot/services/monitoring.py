@@ -232,6 +232,8 @@ async def evaluate_alerts() -> None:
             if firing:
                 new = await conn.fetchval("INSERT INTO obs.alerts (rule_code, title, details) VALUES ($1,$2,$3) "
                                           "ON CONFLICT (rule_code) WHERE status='open' DO NOTHING RETURNING id", code, title, details)
+                if not new:   # alerta já aberto: o título e os números acompanham o valor atual (não ficam no da abertura)
+                    await conn.execute("UPDATE obs.alerts SET title=$2, details=$3 WHERE rule_code=$1 AND status='open'", code, title, details)
                 if new:
                     from testpilot.services.notify import emit
                     sev = await conn.fetchval("SELECT severity FROM obs.alert_rules WHERE code=$1", code)
@@ -250,3 +252,63 @@ async def evaluate_alerts() -> None:
         await toggle("machine_overload", bool(hot), "CPU alta: " + ", ".join(r["code"] for r in hot), {})
         lic = license_manager.describe()
         await toggle("license_expiring", lic["status"] == "active" and lic["days_left"] <= 30, f"Licença vence em {lic['days_left']} dias", {})
+
+
+# ---------------- "por que está em atenção?" ----------------
+ADVICE = {
+    "TimeoutException": "a IA não respondeu dentro do prazo. Na IA local (Ollama na CPU) cada resposta leva 1-2 min: "
+                        "use um modelo menor, uma máquina com GPU, ou um provedor em nuvem para as tarefas pesadas (Configurações → IA).",
+    "ReadTimeout": "a IA não respondeu dentro do prazo (ver acima).",
+    "ConnectError": "o endereço do provedor não respondeu: confira se o serviço (ex.: Ollama) está aberto e a URL em Configurações → IA.",
+    "HTTPStatusError": "o provedor recusou o pedido: confira a chave no cofre, o nome do modelo e o limite da conta.",
+    "loop": "o guardrail barrou o mesmo pedido repetido em pouco tempo (proteção contra laço e custo). Não é falha: é a proteção funcionando.",
+    "orçamento": "o limite diário de tokens foi atingido; ajuste em Configurações → IA → controles.",
+}
+
+
+def _advice(msg: str) -> str:
+    for k, v in ADVICE.items():
+        if k.lower() in (msg or "").lower():
+            return v
+    return "veja a mensagem do erro; se repetir, teste a conexão em Configurações → IA."
+
+
+ALERT_HELP = {
+    "success_rate_low": ("A taxa de casos aprovados nas últimas 24 h está abaixo de 95%.",
+                         "Abra a Triagem de falhas para ver as causas agrupadas: defeito do produto, manutenção do teste ou ambiente."),
+    "machine_offline": ("Uma máquina de execução parou de enviar sinal há mais de 60 s.",
+                        "Confira se o runner está aberto nessa máquina (Execução → Agentes e aprovações)."),
+}
+
+
+@capability("obs.explain", module="observability", permission="observability.read")
+async def obs_explain(ctx: Ctx, kind: str, key: str, hours: int = 24) -> dict:
+    """Detalha um cartão em atenção ou um alerta: motivo, números, ocorrências recentes e o que fazer."""
+    async with connection() as conn:
+        if kind == "ai":
+            errs = rows(await conn.fetch(
+                """SELECT created_at, task, model, coalesce(nullif(error,''), 'sem mensagem (provável tempo esgotado)') error, blocked IS NOT NULL AND blocked <> '' blocked
+                   FROM ai.calls WHERE provider=$1 AND NOT ok AND created_at > now() - make_interval(hours => $2)
+                   ORDER BY created_at DESC LIMIT 30""", key, hours))
+            by: dict[str, dict] = {}
+            for e in errs:
+                k = (e["error"] or "").split(":")[0][:80]
+                g = by.setdefault(k, {"cause": k, "count": 0, "tasks": set(), "sample": e["error"], "advice": _advice(e["error"])})
+                g["count"] += 1
+                g["tasks"].add(e["task"])
+            groups = [{**g, "tasks": sorted(g["tasks"])} for g in sorted(by.values(), key=lambda x: -x["count"])]
+            tot = await conn.fetchrow("SELECT count(*) calls, count(*) FILTER (WHERE NOT ok) errors FROM ai.calls "
+                                      "WHERE provider=$1 AND created_at > now() - make_interval(hours => $2)", key, hours)
+            what = ("Proteções da IA (guardrail) barraram chamadas: laço, orçamento ou conteúdo." if key == "guardrail"
+                    else f"O provedor de IA “{key}” falhou em {tot['errors']} de {tot['calls']} chamadas nas últimas {hours} h. "
+                         "Quando a IA falha, o Provixa.IA usa a lógica determinística — o teste continua, mas sem o parecer/diagnóstico da IA.")
+            return {"title": f"IA · {key}", "what": what, "groups": groups, "recent": errs[:15]}
+        if kind == "alert":
+            a = row(await conn.fetchrow("SELECT a.*, r.severity, r.channels, r.description FROM obs.alerts a JOIN obs.alert_rules r ON r.code=a.rule_code WHERE a.id=$1",
+                                        int(key)))
+            if not a:
+                raise NotFound("alert_not_found", "Alerta não encontrado")
+            what, todo = ALERT_HELP.get(a["rule_code"], (a.get("description") or a["title"], "Veja os detalhes abaixo."))
+            return {"title": a["title"], "what": what, "todo": todo, "alert": a,
+                    "link": "#/triagem" if a["rule_code"] == "success_rate_low" else "#/agentes" if a["rule_code"] == "machine_offline" else None}
+    raise NotFound("unknown_kind", "Tipo desconhecido")

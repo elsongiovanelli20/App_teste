@@ -15,9 +15,36 @@ export const AppCtx = createContext<Ctx>(null as unknown as Ctx);
 export const useApp = () => useContext(AppCtx);
 
 // ---------- painel lateral (abre configuração, edição e detalhe sem trocar de menu) ----------
-export type PanelSpec = { title: string; sub?: ReactNode; body: ReactNode; width?: "md" | "lg" | "xl"; href?: string };
+export type PanelSpec = { title: string; sub?: ReactNode; body: ReactNode; width?: "md" | "lg" | "xl"; href?: string; route?: string };
+
+// ---------- "espiar" outro menu sem sair da tela: o destino abre num painel com Voltar / Tela cheia / Fechar ----------
+let routeRenderer: ((href: string) => ReactNode) | null = null;
+let panelSetter: ((p: PanelSpec | null) => void) | null = null;
+export function registerRouter(render: (href: string) => ReactNode, setPanel: (p: PanelSpec | null) => void) { routeRenderer = render; panelSetter = setPanel; }
+const section = (h: string) => h.replace(/^#\/?/, "").split("/")[0] ?? "";
+const SECTION_LABEL: Record<string, string> = {
+  "": "Visão geral", projetos: "Apps em teste", planos: "Plano de teste", codigo: "Código gerado", execucoes: "Execução", evidencias: "Evidências",
+  parecer: "Parecer da IA", analises: "Análises e painéis", triagem: "Triagem de falhas", entrega: "Validação de entrega", relatorios: "Relatórios",
+  config: "Configurações", assistente: "Assistente", agentes: "Agentes e aprovações", aovivo: "Monitor ao vivo", agenda: "Agendamentos", fontes: "Fontes",
+};
+/** Vai para uma rota do app. Se ela é de OUTRO menu, abre num painel por cima (a tela atual fica onde está). */
+export function openRoute(href: string, title?: string, force = false) {
+  if (!routeRenderer || !panelSetter || (!force && section(href) === section(location.hash))) { location.hash = href; return; }
+  panelSetter({ title: title || SECTION_LABEL[section(href)] || "Detalhe", body: routeRenderer(href), href, route: href, width: "xl" });
+}
+/** Intercepta links internos (#/...) de outro menu dentro do conteúdo ou de um painel. Ctrl/Shift/meio = comportamento normal. */
+export function peekClick(e: React.MouseEvent, inPanel = false) {
+  if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  const a = (e.target as HTMLElement).closest?.("a[href^='#/']") as HTMLAnchorElement | null;
+  if (!a || a.target || a.dataset.nav) return;
+  const href = a.getAttribute("href")!;
+  if (!inPanel && section(href) === section(location.hash)) return;   // mesmo menu: navega normalmente
+  e.preventDefault();
+  const t = (a.textContent || "").trim();
+  openRoute(href, t && t.length <= 60 ? t : undefined, true);
+}
 export const InPanel = createContext(false);
-export function Drawer({ spec, onClose }: { spec: PanelSpec; onClose: () => void }) {
+export function Drawer({ spec, onClose, onBack }: { spec: PanelSpec; onClose: () => void; onBack?: () => void }) {
   useEffect(() => {
     const h = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", h);
@@ -27,12 +54,13 @@ export function Drawer({ spec, onClose }: { spec: PanelSpec; onClose: () => void
   return <div className="drawer-bg" onMouseDown={e => e.target === e.currentTarget && onClose()}>
     <aside className={`drawer ${spec.width ?? "lg"}`} role="dialog" aria-modal="true" aria-label={spec.title}>
       <header className="drawer-h">
-        <div style={{ minWidth: 0 }}><h2>{spec.title}</h2>{spec.sub && <div className="sub" style={{ margin: "2px 0 0" }}>{spec.sub}</div>}</div>
+        {onBack && <button className="iconbtn light" onClick={onBack} aria-label="Voltar ao painel anterior" title="Voltar"><Icon name="back" size={16} /></button>}
+        <div style={{ minWidth: 0, flex: 1 }}><h2>{spec.title}</h2>{spec.sub && <div className="sub" style={{ margin: "2px 0 0" }}>{spec.sub}</div>}</div>
         <div className="inline" style={{ flexWrap: "nowrap" }}>
-          {spec.href && <a className="btn sm ghost" href={spec.href} onClick={onClose} title="Abrir na página do menu">Abrir em tela cheia</a>}
+          {spec.href && <a className="btn sm ghost" data-nav="1" href={spec.href} onClick={onClose} title="Abrir na página do menu">Abrir em tela cheia</a>}
           <button className="iconbtn light" onClick={onClose} aria-label="Fechar painel">×</button></div>
       </header>
-      <div className="drawer-b"><InPanel.Provider value={true}>{spec.body}</InPanel.Provider></div>
+      <div className="drawer-b" onClickCapture={e => peekClick(e, true)}><InPanel.Provider value={true}>{spec.body}</InPanel.Provider></div>
     </aside>
   </div>;
 }
@@ -100,6 +128,37 @@ export function Kpi({ label, value, detail, tone }: { label: string; value: Reac
   return <div className="card kpi"><div className="lbl">{label}</div><div className="v" style={tone ? { color: tone } : undefined}>{value}</div>{detail && <div className="d">{detail}</div>}</div>;
 }
 
+// ---------- navegação: histórico interno do app (Voltar) + seção-mãe de cada rota ----------
+const navStack: string[] = [];
+let lastHash = typeof location !== "undefined" ? location.hash : "";
+if (typeof window !== "undefined") window.addEventListener("hashchange", () => {
+  if ((window as any).__tpBack) { (window as any).__tpBack = false; lastHash = location.hash; return; }
+  if (lastHash && lastHash !== location.hash) navStack.push(lastHash);
+  if (navStack.length > 50) navStack.shift();
+  lastHash = location.hash;
+});
+const PARENT: Record<string, [string, string]> = {
+  projetos: ["#/projetos", "Apps em teste"], planos: ["#/planos", "Planos de teste"], codigo: ["#/planos", "Planos de teste"],
+  execucoes: ["#/execucoes", "Execuções"], evidencias: ["#/evidencias", "Evidências"], parecer: ["#/parecer", "Parecer da IA"],
+  analises: ["#/analises", "Análises e painéis"], config: ["#/config", "Configurações"], assistente: ["#/assistente", "Assistente"],
+  triagem: ["#/triagem", "Triagem de falhas"], entrega: ["#/entrega", "Validação de entrega"], relatorios: ["#/relatorios", "Relatórios"],
+};
+export function goBack() {
+  const prev = navStack.pop();
+  const segs = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
+  (window as any).__tpBack = true;
+  location.hash = prev ?? (PARENT[segs[0]]?.[0] ?? "#/");
+}
+function BackBar() {
+  const segs = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
+  if (segs.length < 2 && !["codigo"].includes(segs[0] ?? "")) return null;   // telas de primeiro nível já estão no menu
+  const parent = PARENT[segs[0]];
+  return <nav className="backbar" aria-label="Navegação">
+    <button className="btn sm ghost" onClick={goBack} title="Voltar (Alt+←)"><Icon name="back" size={14} />Voltar</button>
+    {parent && <><span className="sub" style={{ margin: 0 }}>/</span><a href={parent[0]}>{parent[1]}</a></>}
+  </nav>;
+}
+
 export function Page({ kicker, title, sub, actions, children }: { kicker?: string; title: string; sub?: ReactNode; actions?: ReactNode; children: ReactNode }) {
   const inPanel = useContext(InPanel);
   if (inPanel) return <div className="stack" style={{ gap: 16 }}>
@@ -107,6 +166,7 @@ export function Page({ kicker, title, sub, actions, children }: { kicker?: strin
       {actions && <div className="inline">{actions}</div>}</div>}
     {children}</div>;
   return <>
+    <BackBar />
     <header className="head"><div style={{ minWidth: 0 }}>{kicker && <div className="lbl">{kicker}</div>}<h1 style={{ marginTop: 4 }}>{title}</h1>{sub && <div className="sub">{sub}</div>}</div>
       {actions && <div className="inline head-actions">{actions}</div>}</header>
     {children}
@@ -229,6 +289,7 @@ const P: Record<string, string> = {
   upload: "M12 16V5M7.5 9.5 12 5l4.5 4.5M5 20h14",
   globe: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18",
   chevron: "M9 6l6 6-6 6",
+  "chevron-down": "M6 9l6 6 6-6",
   bell: "M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0",
   user: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21v-1a8 8 0 0 1 16 0v1",
   image: "M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5zM4 16l4.5-4.5 4 4L15 13l5 5M15.5 9.5h.01",
@@ -321,4 +382,30 @@ export function askText(o: { title: string; label: string; initial?: string; pla
     }
     root.render(<Ask />);
   });
+}
+
+// ---------- arquivo OU texto: uma escolha clara, área de soltar e o arquivo escolhido visível ----------
+export function FileOrText({ accept, hint, file, onFile, text, onText, textLabel = "Conteúdo", textPlaceholder, mono = false, rows = 10, allowText = true }: {
+  accept?: string; hint?: ReactNode; file: File | null; onFile: (f: File | null) => void; text: string; onText: (t: string) => void;
+  textLabel?: string; textPlaceholder?: string; mono?: boolean; rows?: number; allowText?: boolean;
+}) {
+  const [tab, setTab] = useState<"file" | "text">(text && !file ? "text" : "file");
+  const [drag, setDrag] = useState(false);
+  const id = useId();
+  const kb = (n: number) => n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+  return <div className="stack" style={{ gap: 10 }}>
+    {allowText && <div className="seg" role="tablist" aria-label="Como enviar">
+      <button role="tab" aria-selected={tab === "file"} className={tab === "file" ? "on" : ""} onClick={() => { setTab("file"); onText(""); }}><Icon name="upload" size={14} />Enviar arquivo</button>
+      <button role="tab" aria-selected={tab === "text"} className={tab === "text" ? "on" : ""} onClick={() => { setTab("text"); onFile(null); }}><Icon name="file" size={14} />Colar texto</button></div>}
+    {tab === "file" ? (file
+      ? <div className="filechip"><Icon name="file" size={20} /><div style={{ minWidth: 0, flex: 1 }}><b title={file.name}>{file.name}</b><div className="sub" style={{ margin: 0 }}>{kb(file.size)}{file.type ? ` · ${file.type}` : ""}</div></div>
+          <label className="btn sm" htmlFor={id}>Trocar</label><button className="btn sm ghost" onClick={() => onFile(null)}>Remover</button>
+          <input id={id} type="file" accept={accept} className="sr" onChange={e => onFile(e.target.files?.[0] ?? null)} /></div>
+      : <label htmlFor={id} className={`dropzone ${drag ? "over" : ""}`} onDragOver={e => { e.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)}
+          onDrop={e => { e.preventDefault(); setDrag(false); const f = e.dataTransfer.files?.[0]; if (f) onFile(f); }}>
+          <Icon name="upload" size={24} /><b>Arraste o arquivo aqui ou clique para escolher</b>
+          {hint && <span className="sub" style={{ margin: 0 }}>{hint}</span>}
+          <input id={id} type="file" accept={accept} className="sr" onChange={e => onFile(e.target.files?.[0] ?? null)} /></label>)
+      : <label className="f">{textLabel}<textarea rows={rows} className={mono ? "mono" : undefined} value={text} onChange={e => onText(e.target.value)} placeholder={textPlaceholder} autoFocus /></label>}
+  </div>;
 }

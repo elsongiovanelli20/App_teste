@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, session, setHandlers } from "./api";
-import { AppCtx, Drawer, Icon, IconName, License, Logo, Me, PanelSpec, ProjectSelect, Toasts, ToastT, useApp, useCap } from "./ui";
+import { AppCtx, Drawer, peekClick, registerRouter, Icon, IconName, License, Logo, Me, PanelSpec, ProjectSelect, Toasts, ToastT, useApp, useCap } from "./ui";
 import { Activation, FirstAdmin, Locked, Login, MfaEnroll } from "./pages/Access";
 import { Dashboard } from "./pages/Dashboard";
 import { Sources, GitPage, MappingPage } from "./pages/Knowledge";
@@ -64,6 +64,37 @@ function useTheme(): [Theme, () => void] {
   return [t, () => setT(t === "auto" ? "light" : t === "light" ? "dark" : "auto")];
 }
 
+export function renderRoute(page: string, rest: string[], hash: string) {
+  const param = rest.join("/");
+    switch (page) {
+    case "": return <Dashboard />;
+    case "projetos": return param ? <ProjectWorkspace id={Number(rest[0])} tab={rest[1] ?? "resumo"} /> : <ProjectsPage />;
+    case "assistente": return <AssistantPage mode={param} />;
+    case "analises": return <AnalyticsPage section={param} />;
+    case "evidencias": return <EvidencePage id={param ? Number(param) : undefined} />;
+    case "fontes": return <Sources />;
+    case "git": return <GitPage />;
+    case "mapa": return <MappingPage />;
+    case "bpm": return <ProjectsPage />;
+    case "planos": return param === "gerar" ? <PlansPage openGenerate /> : param ? <PlanDetail id={Number(param)} /> : <PlansPage />;
+    case "codigo": return <CodePage versionId={Number(param)} />;
+    case "execucoes": return param ? <ExecutionView id={Number(param)} /> : <ExecutionsPage />;
+    case "aovivo": return <LivePage />;
+    case "agentes": return <AgentsPage />;
+    case "agenda": return <SchedulesPage />;
+    case "entrega": return <GatesPage />;
+    case "triagem": return <TriagePage />;
+    case "parecer": return <VerdictsPage executionId={param ? Number(param) : null} />;
+    case "relatorios": return <ReportsPage />;
+    case "config": return <ConfigPage section={param || "geral"} />;
+    case "obs": return <AnalyticsPage section="operacao" />;
+    case "usuarios": return <ConfigPage section="usuarios" />;
+    case "licenca": return <ConfigPage section="licenca" />;
+    case "conta": return <AccountPage />;
+    default: return <div className="card empty"><h2>Página não encontrada</h2><p className="sub">O endereço #{hash} não existe. <a href="#/">Voltar ao início</a></p></div>;
+  }
+}
+
 export default function App() {
   const [boot, setBoot] = useState<any>(null);
   const [me, setMe] = useState<Me | null>(null);
@@ -74,10 +105,15 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastT[]>([]);
   const [menuOpen, setMenuOpen] = useState(false);
   const [palette, setPalette] = useState(false);
-  const [panelSpec, setPanel] = useState<PanelSpec | null>(null);
+  // pilha de painéis: um painel aberto a partir de outro ganha "Voltar"
+  const [panels, setPanels] = useState<PanelSpec[]>([]);
+  const panelSpec = panels[panels.length - 1] ?? null;
+  const setPanel = useCallback((p: PanelSpec | null) => setPanels(st => !p ? [] : (p.route && st.length ? [...st, p].slice(-8) : [p])), []);
+  useEffect(() => { registerRouter(href => { const [pg, ...r] = href.replace(/^#\/?/, "").split("/"); return renderRoute(pg, r, href.slice(2)); }, setPanel); }, [setPanel]);
   const [collapsed, toggleSec] = useCollapsed();
   const [theme, cycleTheme] = useTheme();
   const hash = useHash();
+  useEffect(() => { setPanels([]); }, [hash]);   // navegou de verdade: fecha os painéis
 
   const dismiss = useCallback((id: number) => setToasts(ts => ts.filter(t => t.id !== id)), []);
   const toast = useCallback((m: string, err?: boolean) => {
@@ -137,36 +173,7 @@ export default function App() {
       onRenewed={async () => { setLocked(null); await refreshLicense(); loadBoot(); }} onLogout={logout} /></>;
   }
 
-  const param = rest.join("/");
-  const route = (() => {
-    switch (page) {
-      case "": return <Dashboard />;
-      case "projetos": return param ? <ProjectWorkspace id={Number(rest[0])} tab={rest[1] ?? "resumo"} /> : <ProjectsPage />;
-      case "assistente": return <AssistantPage mode={param} />;
-      case "analises": return <AnalyticsPage section={param} />;
-      case "evidencias": return <EvidencePage id={param ? Number(param) : undefined} />;
-      case "fontes": return <Sources />;
-      case "git": return <GitPage />;
-      case "mapa": return <MappingPage />;
-      case "bpm": return <ProjectsPage />;
-      case "planos": return param === "gerar" ? <PlansPage openGenerate /> : param ? <PlanDetail id={Number(param)} /> : <PlansPage />;
-      case "codigo": return <CodePage versionId={Number(param)} />;
-      case "execucoes": return param ? <ExecutionView id={Number(param)} /> : <ExecutionsPage />;
-      case "aovivo": return <LivePage />;
-      case "agentes": return <AgentsPage />;
-      case "agenda": return <SchedulesPage />;
-      case "entrega": return <GatesPage />;
-      case "triagem": return <TriagePage />;
-      case "parecer": return <VerdictsPage executionId={param ? Number(param) : null} />;
-      case "relatorios": return <ReportsPage />;
-      case "config": return <ConfigPage section={param || "geral"} />;
-      case "obs": return <AnalyticsPage section="operacao" />;
-      case "usuarios": return <ConfigPage section="usuarios" />;
-      case "licenca": return <ConfigPage section="licenca" />;
-      case "conta": return <AccountPage />;
-      default: return <div className="card empty"><h2>Página não encontrada</h2><p className="sub">O endereço #{hash} não existe. <a href="#/">Voltar ao início</a></p></div>;
-    }
-  })();
+  const route = renderRoute(page, rest, hash);
   const lic = ctx!.license;
   const isAdmin = me.permissions.some(p => ["settings.manage", "users.manage", "license.manage", "machines.manage"].includes(p));
   const visible = (i: { admin: boolean; module?: string }) => (!i.admin || isAdmin) && (!i.module || lic.modules.includes(i.module));
@@ -207,13 +214,13 @@ export default function App() {
           <button className="iconbtn" onClick={logout} title="Sair" aria-label="Sair"><Icon name="logout" /></button>
         </div>
       </nav>
-      <main className="content" id="conteudo">{route}</main>
+      <main className="content" id="conteudo" onClickCapture={e => peekClick(e)}>{route}</main>
     </div>
     {palette && <Palette onClose={() => setPalette(false)} items={ALL_ITEMS.filter(visible)} projects={projects} setProject={setProjectId}
       extra={[{ label: "Testar um app novo (assistente guiado)", route: "assistente/novo", icon: "plus" as IconName }, { label: "Minha conta e segurança", route: "conta", icon: "user" as IconName },
         { label: "Gerar novo plano de teste", route: "planos/gerar", icon: "spark" as IconName }, { label: "Uso da IA e economia de tokens", route: "analises/ia", icon: "cpu" as IconName }]}
       onTheme={cycleTheme} onLogout={logout} />}
-    {panelSpec && <Drawer spec={panelSpec} onClose={() => setPanel(null)} />}
+    {panelSpec && <Drawer spec={panelSpec} onClose={() => setPanel(null)} onBack={panels.length > 1 ? () => setPanels(st => st.slice(0, -1)) : undefined} />}
     {toastEl}
   </AppCtx.Provider>;
 }

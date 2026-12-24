@@ -164,7 +164,7 @@ async def store_live_result(project_id: int, map_run_id: int, pages: list[dict])
                     locs.append({"strategy": "coordinates", "value": {"x": b["x"] + b["w"] / 2, "y": b["y"] + b["h"] / 2,
                                                                       "relative_to": "window" if p.get("kind") == "desktop" else "viewport"}})
                 oid = await upsert_object(conn, project_id, sid, el["kind"], label, "live", locs,
-                                          {k: el[k] for k in ("name", "type", "options", "id", "class_name") if el.get(k)})
+                                          {k: el[k] for k in ("name", "type", "options", "id", "class_name", "placeholder", "hint") if el.get(k)})
                 await conn.execute("UPDATE map.objects SET bbox=$2, tab_index=$3, anchor_path=COALESCE($4, anchor_path) WHERE id=$1",
                                    oid, el.get("bbox"), el.get("tab_index"), str(anchor) if anchor else None)
                 n += 1

@@ -105,6 +105,37 @@ async def test_queue_skip_locked_and_env_lock(db):
         assert await conn.fetchval("SELECT count(*) FROM run.resource_locks") == 0
 
 
+
+@ASYNC
+async def test_queue_heavy_jobs_do_not_starve_light(db):
+    """Com a IA lenta gerando documentos, a leitura de fontes ainda precisa sair (worker reserva por tipo)."""
+    from testpilot.core import queue
+    from testpilot.db.pool import transaction
+    async with transaction() as conn:
+        heavy = [await queue.enqueue(conn, kind="generate_docs", payload={"project_id": 1}, priority=90) for _ in range(3)]
+        light = await queue.enqueue(conn, kind="ingest_source", payload={"source_id": 1}, priority=10)
+    got = await queue.lease(target="server", worker="S", limit=25, project_caps=False, exclude_kinds=["generate_docs"])
+    assert light in [j["id"] for j in got] and not any(j["kind"] == "generate_docs" for j in got)
+    got = await queue.lease(target="server", worker="S", limit=2, project_caps=False, kinds=["generate_docs"])
+    assert len(got) == 2 and all(j["kind"] == "generate_docs" for j in got)
+    assert set(heavy) & {j["id"] for j in got}
+
+
+
+@ASYNC
+async def test_restart_releases_own_orphan_leases(db):
+    from testpilot.core import queue
+    from testpilot.db.pool import transaction, connection
+    async with transaction() as conn:
+        j = await queue.enqueue(conn, kind="ingest_source", payload={"source_id": 9}, priority=99)
+    got = await queue.lease(target="server", worker="SRV-X", limit=25, project_caps=False, kinds=["ingest_source"])
+    assert j in [x["id"] for x in got]
+    assert await queue.release_own("SRV-X") >= 1
+    async with connection() as conn:
+        st, att = await conn.fetchrow("SELECT status, attempts FROM run.jobs WHERE id=$1", j)
+    assert st == "ready" and att == 0
+
+
 def test_every_capability_is_an_mcp_tool():
     from testpilot.core.capability import REGISTRY
     import asyncio as aio
@@ -117,3 +148,36 @@ def test_pii_masking():
     from testpilot.ai.providers import mask_pii
     t = mask_pii("CPF 123.456.789-09, e-mail ana@acme.com, valor R$ 1.250,00")
     assert "123.456" not in t and "ana@" not in t and "1.250" not in t
+
+
+@ASYNC
+async def test_dead_ingest_marks_source_error_and_resend_reprocesses(db, tmp_path, monkeypatch):
+    """Leitura que desistiu não deixa a fonte 'pendente' para sempre; enviar de novo lê outra vez."""
+    from testpilot.core import queue
+    from testpilot.core.capability import Ctx
+    from testpilot.db.pool import connection, transaction
+    from testpilot.security.auth import SYSTEM
+    from testpilot.services import knowledge
+    monkeypatch.setattr(knowledge, "_store", lambda pid, fn, data: _fake_store(data))
+    async with transaction() as conn:
+        pid = await conn.fetchval("INSERT INTO core.projects (key, name, root_subdir) VALUES ('DEAD','Dead','DEAD') RETURNING id")
+    ctx = Ctx(principal=SYSTEM)
+    r = await knowledge.sources_add_text(ctx, project_id=pid, title="Spec", content="REQ-001: algo")
+    async with connection() as conn:
+        jid = await conn.fetchval("SELECT id FROM run.jobs WHERE kind='ingest_source' AND (payload->>'source_id')::bigint=$1", r["id"])
+        await conn.execute("UPDATE run.jobs SET status='leased', attempts=max_attempts, leased_until=now()-interval '1 s' WHERE id=$1", jid)
+    await queue.reclaim_expired()
+    async with connection() as conn:
+        st, err = await conn.fetchrow("SELECT status, error FROM kb.sources WHERE id=$1", r["id"])
+    assert st == "error" and "Envie a fonte de novo" in err
+    again = await knowledge.sources_add_text(ctx, project_id=pid, title="Spec", content="REQ-001: algo")
+    assert again["id"] == r["id"] and again.get("reprocessing")
+    async with connection() as conn:
+        assert await conn.fetchval("SELECT status FROM kb.sources WHERE id=$1", r["id"]) == "pending"
+        assert await conn.fetchval("SELECT count(*) FROM run.jobs WHERE kind='ingest_source' AND status='ready' "
+                                   "AND (payload->>'source_id')::bigint=$1", r["id"]) == 1
+
+
+async def _fake_store(data):
+    import hashlib
+    return "mem://x", hashlib.sha256(data).digest()
